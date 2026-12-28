@@ -193,7 +193,7 @@ private fun Music(state: AppState, a: AppActions) {
         Buttons { Button("Use my own Spotify app", { advanced = true }, kind = ButtonKind.PLAIN) }
     } else {
         var id by rememberSaveable { mutableStateOf(state.settings.spotifyClientId) }
-        Note("Only needed if the built-in one stops accepting logins. Create an app in Spotify's developer dashboard, add the redirect address ${SpotifyAuth.REDIRECT_URI}, and paste its client ID here. Leave it empty to use the built-in one.")
+        Note("Only needed if the built-in one stops accepting logins, or keeps being paused because other people use it too. Create an app in Spotify's developer dashboard, add the redirect address ${SpotifyAuth.REDIRECT_URI}, and paste its client ID here. Leave it empty to use the built-in one.")
         Field("Client ID", id, { id = it }, Modifier.padding(horizontal = 12.dp))
         Buttons { Button("Save and connect", { a.setSpotifyClientId(id); a.connectSpotify() }, kind = ButtonKind.PRIMARY) }
     }

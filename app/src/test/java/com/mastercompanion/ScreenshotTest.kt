@@ -165,6 +165,7 @@ class ScreenshotTest {
     @Test fun lyricsPanel() = shot("lyrics_panel", StartAt(Page.MUSIC, time, panel = MusicPanel.VIEWS)) { settings = settings.copy(musicView = 2) }
     @Test fun playerQuiet() = shot("music_0_quiet", StartAt(Page.MUSIC, time, quiet = true))
     @Test fun artworkQuiet() = shot("music_4_quiet", StartAt(Page.MUSIC, time, quiet = true)) { settings = settings.copy(musicView = 4) }
+    @Test fun paused() = shot("music_paused", StartAt(Page.MUSIC, time)) { playback = Playback(); spotifyPausedUntil = System.currentTimeMillis() + 36_000_000 }
     @Test fun connect() = shot("music_connect", StartAt(Page.MUSIC, time)) { connection = Connection.DISCONNECTED }
     @Test fun nothing() = shot("music_nothing", StartAt(Page.MUSIC, time)) { playback = Playback() }
 

@@ -1,6 +1,6 @@
 package com.mastercompanion.data.spotify
 
-import android.os.SystemClock
+import com.mastercompanion.data.Prefs
 import com.mastercompanion.data.await
 import com.mastercompanion.di.AppJson
 import java.io.IOException
@@ -16,15 +16,14 @@ import okhttp3.RequestBody.Companion.toRequestBody
 
 /** The Spotify endpoints the app uses. Every failure surfaces as a [SpotifyException] with a readable message. */
 @Singleton
-class SpotifyApi @Inject constructor(private val http: OkHttpClient, private val auth: SpotifyAuth) {
+class SpotifyApi @Inject constructor(private val http: OkHttpClient, private val auth: SpotifyAuth, private val prefs: Prefs) {
 
     /** Replaced by tests. */
     internal var baseUrl = "https://api.spotify.com/v1/"
 
-    @Volatile private var blockedUntil = 0L
-
-    /** Milliseconds left of a rate limit, 0 when requests are allowed. */
-    val rateLimitedFor: Long get() = (blockedUntil - SystemClock.elapsedRealtime()).coerceAtLeast(0)
+    /** Milliseconds left of a rate limit, 0 when requests are allowed. Kept per client ID; a new one on the same developer account shares the quota and is simply told so again. */
+    suspend fun rateLimitedFor(): Long =
+        (prefs.spotifyBlockedUntil(auth.clientId()) - System.currentTimeMillis()).coerceAtLeast(0)
 
     /** Null when nothing is active anywhere (HTTP 204). `additional_types` is what makes podcasts show up. */
     suspend fun player(): PlayerDto? = get("me/player", "additional_types" to "track,episode")
@@ -97,7 +96,7 @@ class SpotifyApi @Inject constructor(private val http: OkHttpClient, private val
     }
 
     private suspend fun send(method: String, path: String, json: String?, vararg query: Pair<String, String?>): String {
-        if (rateLimitedFor > 0) throw rateLimited()
+        if (rateLimitedFor() > 0) throw rateLimited()
         val token = auth.accessToken()
         val first = exchange(method, path, json, query, token)
         // The token can be revoked or expire early; refresh once and repeat.
@@ -122,8 +121,8 @@ class SpotifyApi @Inject constructor(private val http: OkHttpClient, private val
         return try {
             http.newCall(request).await().use { r ->
                 if (r.code == 429) {
-                    val seconds = r.header("Retry-After")?.toLongOrNull() ?: 5
-                    blockedUntil = SystemClock.elapsedRealtime() + seconds * 1000
+                    val seconds = r.header("Retry-After")?.toLongOrNull() ?: 300 // Some long limits come without a time.
+                    prefs.setSpotifyBlockedUntil(auth.clientId(), System.currentTimeMillis() + seconds * 1000)
                 }
                 r.code to r.body?.string().orEmpty()
             }
@@ -132,13 +131,10 @@ class SpotifyApi @Inject constructor(private val http: OkHttpClient, private val
         }
     }
 
-    private fun rateLimited(): SpotifyException {
-        val s = rateLimitedFor / 1000 + 1
-        val wait = if (s < 90) "$s seconds" else "${s / 60} minutes"
-        return SpotifyException(Problem.RATE_LIMITED, "Spotify is limiting requests. Try again in $wait.", 429)
-    }
+    private suspend fun rateLimited() =
+        SpotifyException(Problem.RATE_LIMITED, "Spotify has paused this app. Try again in ${waitText(rateLimitedFor())}.", 429)
 
-    private fun failure(status: Int, body: String): SpotifyException {
+    private suspend fun failure(status: Int, body: String): SpotifyException {
         val error = runCatching { AppJson.decodeFromString<ErrorDto>(body).error }.getOrNull()
         val message = error?.message.orEmpty()
         return when {
@@ -161,5 +157,16 @@ class SpotifyApi @Inject constructor(private val http: OkHttpClient, private val
 
     private companion object {
         val JSON = "application/json".toMediaType()
+    }
+}
+
+/** "40 seconds", "12 minutes" or "10 hours". Rounded up, so it is never too early. */
+internal fun waitText(ms: Long): String {
+    val seconds = ms / 1000 + 1
+    val minutes = (seconds + 59) / 60
+    return when {
+        seconds < 90 -> "$seconds seconds"
+        minutes < 90 -> "$minutes minutes"
+        else -> "${(minutes + 59) / 60} hours"
     }
 }

@@ -140,7 +140,7 @@ class SpotifyAuth @Inject constructor(
         throw SpotifyException(Problem.EXPIRED, "Your Spotify login expired. Connect again.")
     }
 
-    private suspend fun clientId() = prefs.current().spotifyClientId.ifBlank { DEFAULT_CLIENT_ID }
+    internal suspend fun clientId() = prefs.current().spotifyClientId.ifBlank { DEFAULT_CLIENT_ID }
 
     private fun random(bytes: Int) = base64(ByteArray(bytes).also { SecureRandom().nextBytes(it) })
 

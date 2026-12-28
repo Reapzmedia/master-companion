@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -47,6 +48,10 @@ class SpotifyRepository @Inject constructor(
     private val _offline = MutableStateFlow(false)
     val offline: StateFlow<Boolean> = _offline.asStateFlow()
 
+    /** Wall-clock end of a rate limit, 0 when there is none. */
+    private val _pausedUntil = MutableStateFlow(0L)
+    val pausedUntil: StateFlow<Long> = _pausedUntil.asStateFlow()
+
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     /** Short, user-facing explanations of things that did not work. */
     val messages: SharedFlow<String> = _messages.asSharedFlow()
@@ -66,7 +71,9 @@ class SpotifyRepository @Inject constructor(
 
     init {
         scope.launch {
-            combine(visible, connection) { v, c -> v to c }.distinctUntilChanged().collectLatest { (v, c) ->
+            // A new client ID isn't held back by the old one's limit, so changing it starts over.
+            val clientId = prefs.settings.map { it?.spotifyClientId }.distinctUntilChanged()
+            combine(visible, connection, clientId) { v, c, id -> Triple(v, c, id) }.distinctUntilChanged().collectLatest { (v, c, _) ->
                 if (c != Connection.CONNECTED) {
                     if (c != Connection.LOADING) reset()
                     return@collectLatest
@@ -91,17 +98,21 @@ class SpotifyRepository @Inject constructor(
         contextNames.clear()
     }
 
-    /** The position is animated locally, so polling only has to catch changes made elsewhere. */
-    private fun pollDelay(): Long {
+    /**
+     * A dock is on all day, and Spotify locks an app out for hours when it asks too often. The position
+     * is animated locally and our own buttons refresh by themselves, so polling only has to catch
+     * changes made elsewhere. The end of a song is known in advance and gets its own request.
+     */
+    private suspend fun pollDelay(): Long {
         val p = _playback.value
         val normal = when {
-            p.playing -> 3_000L
-            p.live -> 5_000L
-            else -> 8_000L
+            p.playing -> 12_000L
+            p.live -> 20_000L
+            else -> 45_000L
         }
         val duration = p.track?.durationMs ?: 0
         val untilEnd = if (p.playing && duration > 0) duration - p.positionAt(SystemClock.elapsedRealtime()) + 400 else normal
-        return maxOf(minOf(normal, untilEnd.coerceAtLeast(700)), api.rateLimitedFor)
+        return maxOf(minOf(normal, untilEnd.coerceAtLeast(3_000)), api.rateLimitedFor())
     }
 
     suspend fun refresh() = refreshLock.withLock {
@@ -111,10 +122,12 @@ class SpotifyRepository @Inject constructor(
             val dto = api.player()
             val now = SystemClock.elapsedRealtime()
             _offline.value = false
+            _pausedUntil.value = 0
             if (commandCount != before) return@withLock
             if (dto?.item == null) showLastPlayed(dto) else show(dto, sampledAt = (started + now) / 2)
         } catch (e: SpotifyException) {
             _offline.value = e.problem == Problem.OFFLINE
+            _pausedUntil.value = api.rateLimitedFor().let { if (it > 0) System.currentTimeMillis() + it else 0 }
             Timber.d("Spotify refresh: ${e.message}")
         }
         loadTrackExtras()
@@ -140,8 +153,13 @@ class SpotifyRepository @Inject constructor(
         val device = dto?.device?.toDevice()
         if (_playback.value.live) _playback.update { it.copy(playing = false, live = false, device = device) }
         if (fallbackLoaded) return
-        val last = api.lastPlayed()
         fallbackLoaded = true
+        val last = try {
+            api.lastPlayed()
+        } catch (e: SpotifyException) {
+            if (e.problem == Problem.OFFLINE || e.problem == Problem.RATE_LIMITED) fallbackLoaded = false
+            throw e
+        }
         val track = last?.track ?: return
         _playback.value = Playback(
             track = track.toTrack(),
@@ -197,7 +215,8 @@ class SpotifyRepository @Inject constructor(
         try {
             _queue.value = api.queue().filter { it.uri.isNotBlank() }.map { it.toTrack() }
         } catch (e: SpotifyException) {
-            queueFor = null
+            // A refusal would only be repeated on every poll. The next song tries again.
+            if (e.problem == Problem.OFFLINE || e.problem == Problem.RATE_LIMITED) queueFor = null
         }
     }
 

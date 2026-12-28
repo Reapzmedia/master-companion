@@ -14,6 +14,7 @@ import com.mastercompanion.data.pc.WolSender
 import com.mastercompanion.data.update.UpdateRepository
 import com.mastercompanion.ui.home.inWords
 import com.mastercompanion.ui.music.posterRows
+import com.mastercompanion.data.spotify.waitText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -112,6 +113,12 @@ class LogicTest {
         assertEquals("Song (Part Two)", LyricsRepository.cleanTitle("Song (Part Two)"))
         assertEquals("Live", LyricsRepository.cleanTitle("Live"))
         assertEquals("Simon & Garfunkel", LyricsRepository.mainArtist("Simon & Garfunkel"))
+    }
+
+    @Test fun `long waits are given in hours`() {
+        assertEquals("30 seconds", waitText(29_500))
+        assertEquals("12 minutes", waitText(12 * 60_000L - 500))
+        assertEquals("10 hours", waitText(600 * 60_000L - 500))
     }
 
     @Test fun `poster rows keep every word`() {

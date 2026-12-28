@@ -177,6 +177,11 @@ class Prefs @Inject constructor(
         it.remove(ACCESS); it.remove(REFRESH); it.remove(EXPIRES); it.remove(SCOPES)
     }
 
+    /** When Spotify's rate limit ends (wall clock), for this client ID only. Kept so a restart doesn't ask again and make it worse. */
+    suspend fun spotifyBlockedUntil(clientId: String): Long =
+        store.data.first().let { if (it[BLOCKED_ID] == clientId) it[BLOCKED] ?: 0 else 0 }
+    suspend fun setSpotifyBlockedUntil(clientId: String, until: Long) = edit { it[BLOCKED_ID] = clientId; it[BLOCKED] = until }
+
     /** Survives process death: the browser hands the login back to a possibly fresh process. */
     suspend fun savePendingLogin(verifier: String, state: String) = edit {
         it[VERIFIER] = verifier
@@ -232,6 +237,8 @@ class Prefs @Inject constructor(
         private val TOKEN = stringPreferencesKey("auth_token")
         private val UPDATES = booleanPreferencesKey("auto_check_updates")
         private val CLIENT_ID = stringPreferencesKey("spotify_client_id")
+        private val BLOCKED = longPreferencesKey("spotify_blocked_until")
+        private val BLOCKED_ID = stringPreferencesKey("spotify_blocked_client")
         private val DEVICE_ID = stringPreferencesKey("spotify_device_id")
         private val ACCESS = stringPreferencesKey("spotify_access_token")
         private val REFRESH = stringPreferencesKey("spotify_refresh_token")

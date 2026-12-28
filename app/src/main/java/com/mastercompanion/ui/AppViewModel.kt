@@ -98,6 +98,7 @@ class AppViewModel @Inject constructor(
         spotify.queue.into { state.queue = it }
         spotify.playlists.into { state.playlists = it }
         spotify.offline.into { state.offline = it }
+        spotify.pausedUntil.into { state.spotifyPausedUntil = it }
         pc.wake.into { state.wake = it; if (it is WakeState.Failed) notices.tryEmit(it.reason) }
         pc.pcUp.into { state.pcUp = it }
         pc.hubOnline.into { state.hubOnline = it }

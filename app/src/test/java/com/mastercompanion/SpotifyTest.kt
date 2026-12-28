@@ -57,11 +57,13 @@ class SpotifyTest {
         server.start()
         prefs = Prefs(ApplicationProvider.getApplicationContext(), scope)
         prefs.setSpotifyDeviceId("")
+        prefs.setSpotifyClientId("")
+        prefs.setSpotifyBlockedUntil("", 0)
         val http = OkHttpClient()
         auth = SpotifyAuth(prefs, http, scope).apply { tokenUrl = server.url("/token").toString() }
         prefs.saveTokens("good", "refresh", 3600, SpotifyAuth.SCOPES.joinToString(" "))
         auth.connection.first { it == Connection.CONNECTED }
-        spotify = SpotifyRepository(SpotifyApi(http, auth).apply { baseUrl = server.url("/v1/").toString() }, auth, prefs, scope)
+        spotify = SpotifyRepository(SpotifyApi(http, auth, prefs).apply { baseUrl = server.url("/v1/").toString() }, auth, prefs, scope)
     }
 
     @After fun tearDown() { scope.cancel(); server.shutdown() }
@@ -192,6 +194,31 @@ class SpotifyTest {
         val before = calls.size
         spotify.refresh()
         assertEquals(before, calls.size)
+        assertTrue(spotify.pausedUntil.value > System.currentTimeMillis() + 20_000)
+        // Restarting the app must not ask again either.
+        val restarted = SpotifyRepository(SpotifyApi(OkHttpClient(), auth, prefs).apply { baseUrl = server.url("/v1/").toString() }, auth, prefs, scope)
+        restarted.refresh()
+        assertEquals(before, calls.size)
+        // The limit belongs to the client ID.
+        prefs.setSpotifyClientId("mine")
+        prefs.settings.first { it?.spotifyClientId == "mine" }
+        restarted.refresh()
+        assertTrue(calls.size > before)
+    }
+
+    @Test fun `refused extras are not repeated on every poll`() = runBlocking {
+        on("GET /v1/me/player", player(true))
+        on("GET /v1/me/player/queue", "{}", 403)
+        on("GET /v1/me/library/contains", "{}", 403)
+        on("GET /v1/playlists/p1", "{}", 404)
+        spotify.refresh()
+        val before = calls.size
+        repeat(3) { spotify.refresh() }
+        assertEquals(before + 3, calls.size)
+        answers.remove("GET /v1/me/player")
+        on("GET /v1/me/player/recently-played", "{}", 403)
+        repeat(3) { spotify.refresh() }
+        assertEquals(1, sent("GET", "/v1/me/player/recently-played").size)
     }
 
     @Test fun `playlists, liked songs, queue and transfer`() = runBlocking {

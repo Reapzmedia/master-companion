@@ -40,6 +40,8 @@ class AppState {
     var queue by mutableStateOf<List<Track>>(emptyList())
     var playlists by mutableStateOf<List<PlaylistItem>?>(null)
     var offline by mutableStateOf(false)
+    /** Spotify's rate limit ends then, 0 when there is none. */
+    var spotifyPausedUntil by mutableStateOf(0L)
     var lyrics by mutableStateOf<LyricsState>(LyricsState.Loading)
     /** Correction for songs whose lyrics run early or late. Reset for each song. */
     var lyricsOffset by mutableStateOf(0)

@@ -131,6 +131,11 @@ fun MusicScreen(
         when {
             state.connection == Connection.LOADING -> Unit
             state.connection != Connection.CONNECTED -> Connect(state.connection == Connection.EXPIRED, actions)
+            track == null && state.spotifyPausedUntil > 0 -> Message(
+                "Spotify has paused this app",
+                "It got too many requests. Music comes back by itself at ${clockTime(state.spotifyPausedUntil, state.settings.use24Hour)}.",
+                Modifier.align(Alignment.Center),
+            ) { Button("Open Spotify", actions::openSpotify) }
             track == null -> Message(
                 if (state.offline) "No internet" else "Nothing playing",
                 if (state.offline) "Playback appears here once this phone is back online."
@@ -161,6 +166,14 @@ fun MusicScreen(
         VolumeBar(state)
         MusicPanels(panel, state, actions, wide) { panel = MusicPanel.NONE }
     }
+}
+
+/** Adds the day when it isn't today. */
+private fun clockTime(at: Long, h24: Boolean): String {
+    val time = java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault())
+    val today = time.toLocalDate() == java.time.LocalDate.now()
+    val pattern = (if (today) "" else "EEEE ") + if (h24) "HH:mm" else "h:mm a"
+    return time.format(java.time.format.DateTimeFormatter.ofPattern(pattern))
 }
 
 class MusicContext(val state: AppState, val actions: AppActions, val tint: Color, val open: (MusicPanel) -> Unit)
@@ -255,7 +268,8 @@ private fun TopLine(v: MusicContext) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             val c = p.context
-            if (v.state.offline) Text("Offline, waiting for a connection", style = Type.small, color = palette.bad)
+            if (v.state.spotifyPausedUntil > 0) Text("Paused by Spotify until ${clockTime(v.state.spotifyPausedUntil, v.state.settings.use24Hour)}", style = Type.small, color = palette.bad)
+            else if (v.state.offline) Text("Offline, waiting for a connection", style = Type.small, color = palette.bad)
             else if (!p.live) Text("Last played", style = Type.small, color = palette.dim)
             else if (c != null) {
                 Text(c.label, style = Type.small, color = palette.dim)
