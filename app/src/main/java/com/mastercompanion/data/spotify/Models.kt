@@ -1,5 +1,35 @@
 package com.mastercompanion.data.spotify
 
+/**
+ * Requests that share one of Spotify's limits. Spotify counts groups of requests separately, but doesn't
+ * publish the groups. These are the parts of the app that can keep working without each other.
+ */
+enum class Part(val label: String) {
+    PLAYER("Now playing"),
+    CONTROLS("Playback buttons"),
+    QUEUE("Queue"),
+    DEVICES("Device list"),
+    HISTORY("Last played song"),
+    LIKES("Likes"),
+    PLAYLISTS("Playlists"),
+    ACCOUNT("Account");
+
+    companion object {
+        fun of(method: String, path: String) = when {
+            path == "me" -> ACCOUNT
+            path == "me/player/queue" -> QUEUE
+            path == "me/player/devices" -> DEVICES
+            path == "me/player/recently-played" -> HISTORY
+            path.startsWith("me/player") -> if (method == "GET") PLAYER else CONTROLS
+            "playlists" in path -> PLAYLISTS
+            else -> LIKES
+        }
+    }
+}
+
+/** What the app has asked Spotify lately, for the settings page. Times are wall clock, 0 for never. */
+data class SpotifyUsage(val lastAnswer: Long = 0, val lastHour: Int = 0)
+
 data class Track(
     val uri: String,
     val id: String?,

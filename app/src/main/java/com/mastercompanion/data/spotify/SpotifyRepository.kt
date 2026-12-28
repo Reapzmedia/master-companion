@@ -6,9 +6,11 @@ import com.mastercompanion.di.AppScope
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -18,6 +20,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -25,6 +29,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @Singleton
 class SpotifyRepository @Inject constructor(
     private val api: SpotifyApi,
@@ -52,6 +57,12 @@ class SpotifyRepository @Inject constructor(
     private val _pausedUntil = MutableStateFlow(0L)
     val pausedUntil: StateFlow<Long> = _pausedUntil.asStateFlow()
 
+    /** Everything Spotify is holding back right now and when it ends (wall clock). */
+    val limits: Flow<Map<Part, Long>> = prefs.settings.filterNotNull().map { it.spotifyClientId }.distinctUntilChanged()
+        .flatMapLatest { prefs.spotifyLimits(auth.clientId()) }
+        .map { m -> Part.entries.mapNotNull { p -> m[p.name]?.let { p to it } }.toMap() }
+    val usage = api.usage
+
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     /** Short, user-facing explanations of things that did not work. */
     val messages: SharedFlow<String> = _messages.asSharedFlow()
@@ -64,6 +75,11 @@ class SpotifyRepository @Inject constructor(
     @Volatile private var commandCount = 0
     private var likedFor: String? = null
     private var queueFor: String? = null
+    private var queueContext: String? = null
+    private var seenTrack: String? = null
+    private var seenAt = 0L
+    /** When the next check is due, on the elapsedRealtime clock. */
+    @Volatile private var nextCheck = 0L
     private var fallbackLoaded = false
     private var volumeJob: Job? = null
     private var settleJob: Job? = null
@@ -80,7 +96,8 @@ class SpotifyRepository @Inject constructor(
                 }
                 while (v) {
                     refresh()
-                    delay(pollDelay())
+                    // In short steps: a long delay stands still while the phone sleeps.
+                    delay(pollDelay().coerceAtMost(60_000))
                 }
             }
         }
@@ -94,25 +111,33 @@ class SpotifyRepository @Inject constructor(
         _playlists.value = null
         likedFor = null
         queueFor = null
+        seenTrack = null
         fallbackLoaded = false
         contextNames.clear()
     }
 
     /**
-     * A dock is on all day, and Spotify locks an app out for hours when it asks too often. The position
-     * is animated locally and our own buttons refresh by themselves, so polling only has to catch
-     * changes made elsewhere. The end of a song is known in advance and gets its own request.
+     * Quick while music plays, so a song changed on the PC shows up almost at once, and slow otherwise:
+     * a dock is on all day, and Spotify locks an app out for hours when it asks too often. The position
+     * is animated locally. The end of a song is known in advance and gets its own request.
      */
-    private suspend fun pollDelay(): Long {
+    internal suspend fun pollDelay(): Long {
         val p = _playback.value
         val normal = when {
-            p.playing -> 12_000L
+            p.playing -> 4_000L
             p.live -> 20_000L
             else -> 45_000L
         }
         val duration = p.track?.durationMs ?: 0
         val untilEnd = if (p.playing && duration > 0) duration - p.positionAt(SystemClock.elapsedRealtime()) + 400 else normal
-        return maxOf(minOf(normal, untilEnd.coerceAtLeast(3_000)), api.rateLimitedFor())
+        return maxOf(minOf(normal, untilEnd.coerceAtLeast(3_000)), api.limitedFor(Part.PLAYER))
+    }
+
+    /** For the web remote, which asks every few seconds: only passes on what the app would have asked anyway. */
+    suspend fun refreshIfDue() {
+        if (SystemClock.elapsedRealtime() < nextCheck) return
+        nextCheck = SystemClock.elapsedRealtime() + 3_000
+        refresh()
     }
 
     suspend fun refresh() = refreshLock.withLock {
@@ -127,10 +152,11 @@ class SpotifyRepository @Inject constructor(
             if (dto?.item == null) showLastPlayed(dto) else show(dto, sampledAt = (started + now) / 2)
         } catch (e: SpotifyException) {
             _offline.value = e.problem == Problem.OFFLINE
-            _pausedUntil.value = api.rateLimitedFor().let { if (it > 0) System.currentTimeMillis() + it else 0 }
+            _pausedUntil.value = api.limitedFor(Part.PLAYER).let { if (it > 0) System.currentTimeMillis() + it else 0 }
             Timber.d("Spotify refresh: ${e.message}")
         }
         loadTrackExtras()
+        nextCheck = SystemClock.elapsedRealtime() + pollDelay()
     }
 
     private suspend fun show(dto: PlayerDto, sampledAt: Long) {
@@ -172,8 +198,12 @@ class SpotifyRepository @Inject constructor(
         val p = _playback.value
         val track = p.track ?: return
         resolveContextName(p)
-        if (track.uri != likedFor) {
-            _liked.value = null
+        // While someone skips through songs, only the song itself matters. The rest follows once they stay on one.
+        val now = SystemClock.elapsedRealtime()
+        val skipping = seenTrack != null && track.uri != seenTrack && now - seenAt < 6_000
+        if (track.uri != seenTrack) { seenTrack = track.uri; seenAt = now }
+        if (track.uri != likedFor) _liked.value = null
+        if (track.uri != likedFor && !skipping) {
             likedFor = track.uri
             if (track.id != null) {
                 try {
@@ -184,8 +214,16 @@ class SpotifyRepository @Inject constructor(
             }
         }
         if (p.live && track.uri != queueFor) {
-            queueFor = track.uri
-            loadQueue()
+            val next = _queue.value.indexOfFirst { it.uri == track.uri }
+            val follows = queueFor != null && queueContext == p.context?.uri && next >= 0 && next < _queue.value.lastIndex
+            if (follows || !skipping) {
+                queueFor = track.uri
+                queueContext = p.context?.uri
+            }
+            // When the next song simply came up, the rest of the queue is already known.
+            if (follows) _queue.update { it.drop(next + 1) }
+            else if (skipping) _queue.value = emptyList()
+            else loadQueue()
         }
     }
 
@@ -269,8 +307,10 @@ class SpotifyRepository @Inject constructor(
 
     suspend fun next(): Result<Unit> = command({ p ->
         val up = _queue.value.firstOrNull() ?: return@command p
+        // Take it off the queue, so that pressing again right away shows the song after it.
+        if (_queue.value.size > 1) { _queue.update { it.drop(1) }; queueFor = up.uri }
         p.copy(track = up, progressMs = 0, atElapsedMs = SystemClock.elapsedRealtime(), playing = true)
-    }) { api.next(it) }
+    }) { api.next(it) }.onFailure { queueFor = null }
 
     /** Like every music player: restarts the song first, goes back only near its beginning. */
     suspend fun previous(): Result<Unit> {

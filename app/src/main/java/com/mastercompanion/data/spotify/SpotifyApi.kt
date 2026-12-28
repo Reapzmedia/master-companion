@@ -6,6 +6,11 @@ import com.mastercompanion.di.AppJson
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -21,9 +26,13 @@ class SpotifyApi @Inject constructor(private val http: OkHttpClient, private val
     /** Replaced by tests. */
     internal var baseUrl = "https://api.spotify.com/v1/"
 
-    /** Milliseconds left of a rate limit, 0 when requests are allowed. Kept per client ID; a new one on the same developer account shares the quota and is simply told so again. */
-    suspend fun rateLimitedFor(): Long =
-        (prefs.spotifyBlockedUntil(auth.clientId()) - System.currentTimeMillis()).coerceAtLeast(0)
+    private val _usage = MutableStateFlow(SpotifyUsage())
+    val usage: StateFlow<SpotifyUsage> = _usage.asStateFlow()
+    private val sentAt = ArrayDeque<Long>()
+
+    /** Milliseconds until [part] may be asked again, 0 when it may be now. Kept per client ID; a new one on the same developer account shares the quota and is simply told so again. */
+    suspend fun limitedFor(part: Part): Long =
+        ((prefs.spotifyLimits(auth.clientId()).first()[part.name] ?: 0) - System.currentTimeMillis()).coerceAtLeast(0)
 
     /** Null when nothing is active anywhere (HTTP 204). `additional_types` is what makes podcasts show up. */
     suspend fun player(): PlayerDto? = get("me/player", "additional_types" to "track,episode")
@@ -96,7 +105,8 @@ class SpotifyApi @Inject constructor(private val http: OkHttpClient, private val
     }
 
     private suspend fun send(method: String, path: String, json: String?, vararg query: Pair<String, String?>): String {
-        if (rateLimitedFor() > 0) throw rateLimited()
+        val part = Part.of(method, path)
+        if (limitedFor(part) > 0) throw rateLimited(part)
         val token = auth.accessToken()
         val first = exchange(method, path, json, query, token)
         // The token can be revoked or expire early; refresh once and repeat.
@@ -106,7 +116,7 @@ class SpotifyApi @Inject constructor(private val http: OkHttpClient, private val
             first
         }
         if (status in 200..299) return body
-        throw failure(status, body)
+        throw failure(part, status, body)
     }
 
     private suspend fun exchange(
@@ -118,27 +128,53 @@ class SpotifyApi @Inject constructor(private val http: OkHttpClient, private val
         // PUT and POST always need a body object, even an empty one.
         val body = if (method == "GET" || (method == "DELETE" && json == null)) null else json.orEmpty().toRequestBody(JSON)
         val request = Request.Builder().url(url).header("Authorization", "Bearer $token").method(method, body).build()
+        count()
         return try {
             http.newCall(request).await().use { r ->
-                if (r.code == 429) {
-                    val seconds = r.header("Retry-After")?.toLongOrNull() ?: 300 // Some long limits come without a time.
-                    prefs.setSpotifyBlockedUntil(auth.clientId(), System.currentTimeMillis() + seconds * 1000)
-                }
-                r.code to r.body?.string().orEmpty()
+                val text = r.body?.string().orEmpty()
+                if (r.code == 429) limit(Part.of(method, path), r.header("Retry-After")?.toLongOrNull(), text)
+                _usage.update { it.copy(lastAnswer = System.currentTimeMillis()) }
+                r.code to text
             }
         } catch (e: IOException) {
             throw SpotifyException(Problem.OFFLINE, "Can't reach Spotify. Check your internet connection.")
         }
     }
 
-    private suspend fun rateLimited() =
-        SpotifyException(Problem.RATE_LIMITED, "Spotify has paused this app. Try again in ${waitText(rateLimitedFor())}.", 429)
+    private fun count() = synchronized(sentAt) {
+        val now = System.currentTimeMillis()
+        sentAt.addLast(now)
+        while (sentAt.first() < now - 3_600_000) sentAt.removeFirst()
+        _usage.update { it.copy(lastHour = sentAt.size) }
+    }
 
-    private suspend fun failure(status: Int, body: String): SpotifyException {
-        val error = runCatching { AppJson.decodeFromString<ErrorDto>(body).error }.getOrNull()
+    /**
+     * Spotify has two limits. A burst within a few seconds pauses everything for a moment. A used-up quota
+     * lasts for hours, but only covers the kind of request that was refused; the rest may go on.
+     */
+    private suspend fun limit(part: Part, retryAfter: Long?, body: String) {
+        val quota = errorOf(body)?.reason == "QUOTA_EXCEEDED" || (retryAfter ?: 0) > LONGEST_BURST_SECONDS
+        val seconds = retryAfter ?: if (quota) 3_600 else 60
+        val until = System.currentTimeMillis() + seconds * 1000
+        val id = auth.clientId()
+        if (quota) prefs.setSpotifyLimit(id, part.name, until)
+        else Part.entries.forEach { if (limitedFor(it) < seconds * 1000) prefs.setSpotifyLimit(id, it.name, until) }
+    }
+
+    private suspend fun rateLimited(part: Part): SpotifyException {
+        val wait = waitText(limitedFor(part))
+        val message = if (part == Part.PLAYER) "Spotify has paused this app. Try again in $wait."
+        else "Spotify's limit for this is used up (${part.label.lowercase()}). Try again in $wait."
+        return SpotifyException(Problem.RATE_LIMITED, message, 429)
+    }
+
+    private fun errorOf(body: String) = runCatching { AppJson.decodeFromString<ErrorDto>(body).error }.getOrNull()
+
+    private suspend fun failure(part: Part, status: Int, body: String): SpotifyException {
+        val error = errorOf(body)
         val message = error?.message.orEmpty()
         return when {
-            status == 429 -> rateLimited()
+            status == 429 -> rateLimited(part)
             status == 401 -> SpotifyException(Problem.EXPIRED, "Your Spotify login expired. Connect again.", status)
             error?.reason == "NO_ACTIVE_DEVICE" || (status == 404 && "device" in message.lowercase()) ->
                 SpotifyException(Problem.NO_DEVICE, "Spotify isn't open on any device. Start it on one, then try again.", status)
@@ -157,6 +193,8 @@ class SpotifyApi @Inject constructor(private val http: OkHttpClient, private val
 
     private companion object {
         val JSON = "application/json".toMediaType()
+        /** Spotify's burst limit looks at a few seconds. Anything that lasts longer than this is a quota. */
+        const val LONGEST_BURST_SECONDS = 120L
     }
 }
 

@@ -3,6 +3,7 @@ package com.mastercompanion
 import androidx.test.core.app.ApplicationProvider
 import com.mastercompanion.data.Prefs
 import com.mastercompanion.data.spotify.Connection
+import com.mastercompanion.data.spotify.Part
 import com.mastercompanion.data.spotify.RepeatMode
 import com.mastercompanion.data.spotify.SpotifyApi
 import com.mastercompanion.data.spotify.SpotifyAuth
@@ -58,7 +59,7 @@ class SpotifyTest {
         prefs = Prefs(ApplicationProvider.getApplicationContext(), scope)
         prefs.setSpotifyDeviceId("")
         prefs.setSpotifyClientId("")
-        prefs.setSpotifyBlockedUntil("", 0)
+        for (part in Part.entries) prefs.setSpotifyLimit(SpotifyAuth.DEFAULT_CLIENT_ID, part.name, 0)
         val http = OkHttpClient()
         auth = SpotifyAuth(prefs, http, scope).apply { tokenUrl = server.url("/token").toString() }
         prefs.saveTokens("good", "refresh", 3600, SpotifyAuth.SCOPES.joinToString(" "))
@@ -204,6 +205,84 @@ class SpotifyTest {
         prefs.settings.first { it?.spotifyClientId == "mine" }
         restarted.refresh()
         assertTrue(calls.size > before)
+    }
+
+    @Test fun `a used-up quota only stops what it is for`() = runBlocking {
+        on("GET /v1/me/player", player(true))
+        answers["GET /v1/me/library/contains"] = {
+            MockResponse().setResponseCode(429).setHeader("Retry-After", "79200").setBody("""{"error":{"status":429,"message":"Too many requests","reason":"QUOTA_EXCEEDED"}}""")
+        }
+        repeat(3) { spotify.refresh() }
+        assertEquals(3, sent("GET", "/v1/me/player").size)
+        assertEquals(1, sent("GET", "/v1/me/library/contains").size)
+        assertEquals(0, spotify.pausedUntil.value)
+        assertEquals("Song", spotify.playback.value.track!!.title)
+        assertEquals(setOf(Part.LIKES), spotify.limits.first().keys)
+        assertTrue(spotify.pause().isSuccess)
+    }
+
+    @Test fun `a long limit without a reason doesn't stop the player either`() = runBlocking {
+        on("GET /v1/me/player", player(true))
+        answers["GET /v1/me/player/queue"] = { MockResponse().setResponseCode(429).setHeader("Retry-After", "79200") }
+        repeat(2) { spotify.refresh() }
+        assertEquals(2, sent("GET", "/v1/me/player").size)
+        assertEquals(1, sent("GET", "/v1/me/player/queue").size)
+    }
+
+    @Test fun `a burst limit pauses everything`() = runBlocking {
+        on("GET /v1/me/player", player(true))
+        answers["GET /v1/playlists/p1"] = { MockResponse().setResponseCode(429).setHeader("Retry-After", "20") }
+        spotify.refresh()
+        val before = calls.size
+        spotify.refresh(); spotify.loadDevices(); spotify.pause()
+        assertEquals(before, calls.size)
+        assertEquals(Part.entries.toSet(), spotify.limits.first().keys)
+    }
+
+    @Test fun `the web remote doesn't add requests`() = runBlocking {
+        on("GET /v1/me/player", player(true))
+        repeat(5) { spotify.refreshIfDue() }
+        assertEquals(1, sent("GET", "/v1/me/player").size)
+    }
+
+    @Test fun `the next song uses the known queue`() = runBlocking {
+        fun song(n: Int) = track.replace("t1", "t$n")
+        on("GET /v1/me/player", player(true))
+        on("GET /v1/me/player/queue", """{"queue":[${song(2)},${song(3)},${song(4)}]}""")
+        spotify.refresh()
+        on("GET /v1/me/player", player(true, song(2)))
+        spotify.refresh()
+        assertEquals(1, sent("GET", "/v1/me/player/queue").size)
+        assertEquals(listOf("t3", "t4"), spotify.queue.value.map { it.id })
+        on("GET /v1/me/player", player(true, song(9)))
+        repeat(2) { spotify.refresh() }
+        assertEquals(2, sent("GET", "/v1/me/player/queue").size)
+    }
+
+    @Test fun `skipping quickly shows every song but asks for the rest only once`() = runBlocking {
+        on("GET /v1/me/library/contains", "[true]")
+        on("GET /v1/me/player", player(true))
+        spotify.refresh()
+        assertEquals(4_000L, spotify.pollDelay())
+        for (n in 5..9) {
+            on("GET /v1/me/player", player(true, track.replace("t1", "t$n")))
+            spotify.refresh()
+            assertEquals("t$n", spotify.playback.value.track!!.id)
+            assertNull(spotify.liked.value)
+        }
+        assertEquals(1, sent("GET", "/v1/me/library/contains").size)
+        spotify.refresh()
+        assertEquals(2, sent("GET", "/v1/me/library/contains").size)
+        assertEquals(true, spotify.liked.value)
+    }
+
+    @Test fun `pressing next twice shows the song after next`() = runBlocking {
+        on("GET /v1/me/player", player(true))
+        on("GET /v1/me/player/queue", """{"queue":[${track.replace("t1", "t2")},${track.replace("t1", "t3")},${track.replace("t1", "t4")}]}""")
+        spotify.refresh()
+        spotify.next(); spotify.next()
+        assertEquals("t3", spotify.playback.value.track!!.id)
+        assertEquals(listOf("t4"), spotify.queue.value.map { it.id })
     }
 
     @Test fun `refused extras are not repeated on every poll`() = runBlocking {

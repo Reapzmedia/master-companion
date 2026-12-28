@@ -133,7 +133,7 @@ fun MusicScreen(
             state.connection != Connection.CONNECTED -> Connect(state.connection == Connection.EXPIRED, actions)
             track == null && state.spotifyPausedUntil > 0 -> Message(
                 "Spotify has paused this app",
-                "It got too many requests. Music comes back by itself at ${clockTime(state.spotifyPausedUntil, state.settings.use24Hour)}.",
+                "It got too many requests. Music comes back by itself at ${clockTime(state.spotifyPausedUntil, state.settings.use24Hour)}. Signing in again doesn't shorten it.",
                 Modifier.align(Alignment.Center),
             ) { Button("Open Spotify", actions::openSpotify) }
             track == null -> Message(
@@ -169,7 +169,7 @@ fun MusicScreen(
 }
 
 /** Adds the day when it isn't today. */
-private fun clockTime(at: Long, h24: Boolean): String {
+internal fun clockTime(at: Long, h24: Boolean): String {
     val time = java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault())
     val today = time.toLocalDate() == java.time.LocalDate.now()
     val pattern = (if (today) "" else "EEEE ") + if (h24) "HH:mm" else "h:mm a"

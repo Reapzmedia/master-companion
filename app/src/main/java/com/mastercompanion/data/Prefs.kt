@@ -17,8 +17,10 @@ import java.security.SecureRandom
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -177,10 +179,27 @@ class Prefs @Inject constructor(
         it.remove(ACCESS); it.remove(REFRESH); it.remove(EXPIRES); it.remove(SCOPES)
     }
 
-    /** When Spotify's rate limit ends (wall clock), for this client ID only. Kept so a restart doesn't ask again and make it worse. */
-    suspend fun spotifyBlockedUntil(clientId: String): Long =
-        store.data.first().let { if (it[BLOCKED_ID] == clientId) it[BLOCKED] ?: 0 else 0 }
-    suspend fun setSpotifyBlockedUntil(clientId: String, until: Long) = edit { it[BLOCKED_ID] = clientId; it[BLOCKED] = until }
+    /**
+     * When Spotify's limits end (wall clock) for each kind of request, for this client ID only. Kept so a
+     * restart doesn't ask again and make it worse.
+     */
+    fun spotifyLimits(clientId: String): Flow<Map<String, Long>> = store.data.map { p ->
+        if (p[LIMITS_ID] == clientId) decodeLimits(p[LIMITS]) else emptyMap()
+    }.distinctUntilChanged()
+
+    suspend fun setSpotifyLimit(clientId: String, part: String, until: Long) = edit {
+        val now = System.currentTimeMillis()
+        val old = if (it[LIMITS_ID] == clientId) decodeLimits(it[LIMITS]) else emptyMap()
+        it[LIMITS_ID] = clientId
+        it[LIMITS] = (old + (part to until)).filterValues { t -> t > now }.map { (k, t) -> "$k=$t" }.joinToString(",")
+        // 2.0.0 kept one limit for everything, so a refused "like" also stopped the player.
+        it.remove(BLOCKED); it.remove(BLOCKED_ID)
+    }
+
+    private fun decodeLimits(text: String?): Map<String, Long> = text.orEmpty().split(",").mapNotNull {
+        val until = it.substringAfter("=", "").toLongOrNull() ?: return@mapNotNull null
+        it.substringBefore("=") to until
+    }.toMap()
 
     /** Survives process death: the browser hands the login back to a possibly fresh process. */
     suspend fun savePendingLogin(verifier: String, state: String) = edit {
@@ -237,6 +256,8 @@ class Prefs @Inject constructor(
         private val TOKEN = stringPreferencesKey("auth_token")
         private val UPDATES = booleanPreferencesKey("auto_check_updates")
         private val CLIENT_ID = stringPreferencesKey("spotify_client_id")
+        private val LIMITS = stringPreferencesKey("spotify_limits")
+        private val LIMITS_ID = stringPreferencesKey("spotify_limits_client")
         private val BLOCKED = longPreferencesKey("spotify_blocked_until")
         private val BLOCKED_ID = stringPreferencesKey("spotify_blocked_client")
         private val DEVICE_ID = stringPreferencesKey("spotify_device_id")

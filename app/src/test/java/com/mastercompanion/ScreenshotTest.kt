@@ -30,9 +30,11 @@ import com.mastercompanion.data.pc.WakeState
 import com.mastercompanion.data.spotify.Connection
 import com.mastercompanion.data.spotify.Device
 import com.mastercompanion.data.spotify.PlayContext
+import com.mastercompanion.data.spotify.Part
 import com.mastercompanion.data.spotify.Playback
 import com.mastercompanion.data.spotify.PlaylistItem
 import com.mastercompanion.data.spotify.RepeatMode
+import com.mastercompanion.data.spotify.SpotifyUsage
 import com.mastercompanion.data.spotify.Track
 import com.mastercompanion.server.Page
 import com.mastercompanion.ui.AppRoot
@@ -173,6 +175,9 @@ class ScreenshotTest {
     @Test fun powerNoRoot() = shot("power_noroot", StartAt(Page.POWER, time)) { limiter = LimiterState.NEEDS_ROOT; battery = battery.copy(amps = null) }
     @Test fun settingsDisplay() = shot("settings_display", StartAt(Page.SETTINGS, time, section = Section.DISPLAY))
     @Test fun settingsPc() = shot("settings_pc", StartAt(Page.SETTINGS, time, section = Section.PC))
+    @Test fun settingsMusicLimited() = shot("settings_music_limited", StartAt(Page.SETTINGS, time, section = Section.MUSIC)) {
+        spotifyLimits = mapOf(Part.LIKES to System.currentTimeMillis() + 36_000_000); spotifyUsage = SpotifyUsage(System.currentTimeMillis(), 214)
+    }
     @Test fun settingsPad() = shot("settings_pad", StartAt(Page.SETTINGS, time, section = Section.PAD))
     @Test fun settingsLight() = shot("settings_light", StartAt(Page.SETTINGS, time, section = Section.ABOUT)) { settings = settings.copy(theme = "daylight") }
 

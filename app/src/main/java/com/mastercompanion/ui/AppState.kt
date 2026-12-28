@@ -15,8 +15,10 @@ import com.mastercompanion.data.pc.FoundPc
 import com.mastercompanion.data.pc.WakeState
 import com.mastercompanion.data.spotify.Connection
 import com.mastercompanion.data.spotify.Device
+import com.mastercompanion.data.spotify.Part
 import com.mastercompanion.data.spotify.Playback
 import com.mastercompanion.data.spotify.PlaylistItem
+import com.mastercompanion.data.spotify.SpotifyUsage
 import com.mastercompanion.data.spotify.Track
 import com.mastercompanion.data.update.UpdateState
 
@@ -42,6 +44,8 @@ class AppState {
     var offline by mutableStateOf(false)
     /** Spotify's rate limit ends then, 0 when there is none. */
     var spotifyPausedUntil by mutableStateOf(0L)
+    var spotifyLimits by mutableStateOf<Map<Part, Long>>(emptyMap())
+    var spotifyUsage by mutableStateOf(SpotifyUsage())
     var lyrics by mutableStateOf<LyricsState>(LyricsState.Loading)
     /** Correction for songs whose lyrics run early or late. Reset for each song. */
     var lyricsOffset by mutableStateOf(0)
@@ -80,6 +84,7 @@ interface AppActions {
     fun playLikedSongs() {}
     fun transferTo(device: Device) {}
     fun connectSpotify() {}
+    fun checkSpotify() {}
     fun disconnectSpotify() {}
     fun openSpotify() {}
     fun setMusicView(index: Int) {}

@@ -99,6 +99,8 @@ class AppViewModel @Inject constructor(
         spotify.playlists.into { state.playlists = it }
         spotify.offline.into { state.offline = it }
         spotify.pausedUntil.into { state.spotifyPausedUntil = it }
+        spotify.limits.into { state.spotifyLimits = it }
+        spotify.usage.into { state.spotifyUsage = it }
         pc.wake.into { state.wake = it; if (it is WakeState.Failed) notices.tryEmit(it.reason) }
         pc.pcUp.into { state.pcUp = it }
         pc.hubOnline.into { state.hubOnline = it }
@@ -167,6 +169,7 @@ class AppViewModel @Inject constructor(
     override fun playLikedSongs() = act { spotify.playLikedSongs() }
     override fun transferTo(device: Device) = act { device.id?.let { spotify.transferTo(it) } }
     override fun connectSpotify() { requests.tryEmit(Request.SpotifyLogin) }
+    override fun checkSpotify() = act { spotify.refresh() }
     override fun disconnectSpotify() = act { auth.logout() }
     override fun setMusicView(index: Int) = act { prefs.setMusicView(index) }
     override fun setLyricsStyle(index: Int) = act { prefs.setLyricsStyle(index) }

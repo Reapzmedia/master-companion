@@ -68,6 +68,7 @@ import com.mastercompanion.ui.common.isWide
 import com.mastercompanion.ui.home.Clock
 import com.mastercompanion.ui.home.ClockNames
 import com.mastercompanion.ui.music.SpotifyGreen
+import com.mastercompanion.ui.music.clockTime
 import com.mastercompanion.ui.power.Limit
 import com.mastercompanion.ui.theme.CompanionTheme
 import com.mastercompanion.ui.theme.Looks
@@ -182,6 +183,7 @@ private fun Music(state: AppState, a: AppActions) {
                 Button("Connect again", a::connectSpotify)
                 Button("Disconnect", a::disconnectSpotify, kind = ButtonKind.PLAIN)
             }
+            SpotifyLimits(state, a)
         }
         else -> {
             SettingRow(if (state.connection == Connection.EXPIRED) "Spotify signed you out" else "Spotify is not connected", detail = "Controlling playback needs Spotify Premium.")
@@ -197,6 +199,23 @@ private fun Music(state: AppState, a: AppActions) {
         Field("Client ID", id, { id = it }, Modifier.padding(horizontal = 12.dp))
         Buttons { Button("Save and connect", { a.setSpotifyClientId(id); a.connectSpotify() }, kind = ButtonKind.PRIMARY) }
     }
+}
+
+/** Spotify doesn't tell apps how much is left, so this shows what is known: our requests and what it refused. */
+@Composable
+private fun SpotifyLimits(state: AppState, a: AppActions) {
+    val h24 = state.settings.use24Hour
+    val now = System.currentTimeMillis()
+    val held = state.spotifyLimits.filterValues { it > now }
+    val usage = state.spotifyUsage
+    val last = if (usage.lastAnswer == 0L) "No answer from Spotify yet." else "Last answer at ${clockTime(usage.lastAnswer, h24)}."
+    SettingRow(
+        if (held.isEmpty()) "No Spotify limits right now" else "Spotify is limiting this app",
+        detail = "$last ${usage.lastHour} requests in the last hour. Checks every 4 seconds while music plays.",
+    )
+    held.forEach { (part, until) -> Note("${part.label}: back at ${clockTime(until, h24)}", palette.bad) }
+    if (held.isNotEmpty()) Note("Everything else keeps working. Signing in again doesn't lift a limit.")
+    Buttons { Button("Check now", a::checkSpotify) }
 }
 
 @Composable

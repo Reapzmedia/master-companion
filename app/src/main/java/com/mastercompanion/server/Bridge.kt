@@ -49,7 +49,6 @@ class Bridge @Inject constructor(
     private val monitor: BatteryMonitor,
 ) {
     private var server: HttpServer? = null
-    private var lastPoll = 0L
     private val _running = MutableStateFlow(false)
     val running: StateFlow<Boolean> = _running.asStateFlow()
 
@@ -94,11 +93,7 @@ class Bridge @Inject constructor(
 
     private suspend fun status(): StatusDto {
         // The app stops polling Spotify when its screen is off; the web remote still wants fresh data.
-        val now = SystemClock.elapsedRealtime()
-        if (!spotify.visible.value && now - lastPoll > 3_000) {
-            lastPoll = now
-            spotify.refresh()
-        }
+        if (!spotify.visible.value) spotify.refreshIfDue()
         val p = spotify.playback.value
         val b = monitor.battery.value
         return StatusDto(
