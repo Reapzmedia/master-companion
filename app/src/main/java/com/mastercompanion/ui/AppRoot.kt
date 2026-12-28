@@ -64,6 +64,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.mastercompanion.data.update.UpdateState
+import com.mastercompanion.data.spotify.Connection
 import com.mastercompanion.server.Page
 import com.mastercompanion.ui.common.BarHeight
 import com.mastercompanion.ui.common.Chrome
@@ -117,6 +118,7 @@ fun AppRoot(
     /** A panel is open, so nothing may fade underneath it. */
     var busy by remember { mutableStateOf(false) }
     val page = Page.entries[pager.currentPage]
+    val fades = page.fades(state)
     val canFade = state.settings.fadeControls && !rememberTalkBack()
 
     fun go(to: Page) {
@@ -127,8 +129,8 @@ fun AppRoot(
 
     LaunchedEffect(pages) { pages.collect { go(it) } }
     LaunchedEffect(page) { onPageShown(page) }
-    LaunchedEffect(touches, page, canFade, busy) {
-        if (!page.fades || !canFade || busy) { quiet = quiet && page.fades && canFade; return@LaunchedEffect }
+    LaunchedEffect(touches, page, fades, canFade, busy) {
+        if (!fades || !canFade || busy) { quiet = quiet && fades && canFade; return@LaunchedEffect }
         delay(5_000)
         quiet = true
     }
@@ -149,7 +151,7 @@ fun AppRoot(
             },
         ) {
             val wide = isWide(maxWidth, maxHeight)
-            val visible = !quiet || !page.fades
+            val visible = !quiet || !fades
             val shown = animateFloatAsState(if (visible) 1f else 0f, tween(if (visible) 260 else 700), label = "controls")
             val chrome = remember(wide) { Chrome(shown, wide) }
             CompositionLocalProvider(LocalChrome provides chrome) {
@@ -181,7 +183,8 @@ fun AppRoot(
     }
 }
 
-private val Page.fades get() = this == Page.HOME || this == Page.MUSIC
+/** Without a song the music page only holds a button to press, so nothing may hide there. */
+private fun Page.fades(state: AppState) = this == Page.HOME || this == Page.MUSIC && state.connection == Connection.CONNECTED && state.playback.track != null
 
 /** With a screen reader nothing may hide, because there is no way to see that it is still there. */
 @Composable

@@ -32,11 +32,11 @@ class FadeTest {
     private var skipped = 0
     private val actions = object : AppActions { override fun next() { skipped++ } }
 
-    private fun open(page: Page, fade: Boolean = true) {
+    private fun open(page: Page, fade: Boolean = true, connected: Boolean = true) {
         rule.mainClock.autoAdvance = false
         val state = AppState().apply {
             settings = Settings(fadeControls = fade, pixelShift = false)
-            connection = Connection.CONNECTED
+            connection = if (connected) Connection.CONNECTED else Connection.DISCONNECTED
             playback = Playback(Track("spotify:track:1", "1", "Song", "Artist", "Album", null, null, 200_000), false, 0, 0, live = true)
         }
         rule.setContent { AppRoot(state, actions, start = StartAt(page)) }
@@ -70,6 +70,12 @@ class FadeTest {
 
     @Test fun `menu stays in settings and when fading is off`() {
         open(Page.POWER)
+        pass(10_000)
+        menu(1)
+    }
+
+    @Test fun `connect page never fades`() {
+        open(Page.MUSIC, connected = false)
         pass(10_000)
         menu(1)
     }
