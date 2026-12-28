@@ -1,371 +1,207 @@
 package com.mastercompanion.data.update
 
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
-import android.content.pm.Signature
+import android.net.Uri
 import android.os.Build
-import androidx.core.content.FileProvider
+import android.provider.Settings as SystemSettings
 import com.mastercompanion.BuildConfig
-import com.mastercompanion.di.IoDispatcher
-import com.mastercompanion.platform.root.RootShell
+import com.mastercompanion.data.await
+import com.mastercompanion.di.AppJson
+import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.CoroutineDispatcher
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import timber.log.Timber
-import java.io.File
-import java.io.FileOutputStream
-import javax.inject.Inject
-import javax.inject.Singleton
+
+sealed interface UpdateState {
+    data object Idle : UpdateState
+    data object Checking : UpdateState
+    data object UpToDate : UpdateState
+    data class Available(val version: String, val notes: String, val url: String) : UpdateState
+    data class Downloading(val percent: Int) : UpdateState
+    data object Installing : UpdateState
+    data class Failed(val reason: String) : UpdateState
+}
+
+@Serializable
+private data class ReleaseDto(
+    @SerialName("tag_name") val tag: String = "",
+    val body: String = "",
+    val assets: List<AssetDto> = emptyList(),
+)
+
+@Serializable
+private data class AssetDto(val name: String = "", @SerialName("browser_download_url") val url: String = "")
 
 @Singleton
 class UpdateRepository @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val okHttpClient: OkHttpClient,
-    private val rootShell: RootShell,
-    private val json: Json,
-    @IoDispatcher private val ioDispatcher: CoroutineDispatcher
+    http: OkHttpClient,
 ) {
-    private val _updateStatus = MutableStateFlow<UpdateStatus>(UpdateStatus.Idle)
-    val updateStatus: StateFlow<UpdateStatus> = _updateStatus.asStateFlow()
+    private val http = http.newBuilder().readTimeout(60, TimeUnit.SECONDS).build()
+    private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
+    val state: StateFlow<UpdateState> = _state.asStateFlow()
 
-    private val releasesApiUrl = "https://api.github.com/repos/Reapzmedia/master-companion/releases/latest"
-
-    suspend fun checkForUpdate(): UpdateStatus = withContext(ioDispatcher) {
-        _updateStatus.value = UpdateStatus.Checking
+    /** A [quiet] check, the automatic one, only ever reports that there *is* an update. */
+    suspend fun check(quiet: Boolean = false) {
+        if (_state.value is UpdateState.Downloading || _state.value is UpdateState.Installing) return
+        if (!quiet) _state.value = UpdateState.Checking
         try {
-            val request = Request.Builder()
-                .url(releasesApiUrl)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "MasterCompanion-Updater")
-                .build()
-
-            val response = okHttpClient.newCall(request).execute()
-            if (!response.isSuccessful) {
-                val err = "Failed to fetch releases: HTTP ${response.code}"
-                Timber.w(err)
-                val status = UpdateStatus.Error(err)
-                _updateStatus.value = status
-                return@withContext status
+            val request = Request.Builder().url("https://api.github.com/repos/$REPO/releases/latest")
+                .header("Accept", "application/vnd.github+json").build()
+            val release = http.newCall(request).await().use {
+                if (!it.isSuccessful) throw IOException("GitHub answered ${it.code}")
+                withContext(Dispatchers.IO) { AppJson.decodeFromString<ReleaseDto>(it.body!!.string()) }
             }
-
-            val responseBody = response.body?.string() ?: ""
-            val release = json.decodeFromString<GitHubRelease>(responseBody)
-
-            val remoteVersion = release.tag_name.trim().removePrefix("v")
-            val currentVersion = BuildConfig.VERSION_NAME.trim().removePrefix("v")
-
-            val apkAsset = release.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
-
-            val status = if (apkAsset != null && isNewerVersion(remoteVersion, currentVersion)) {
-                Timber.i("Update found! Current: $currentVersion, New: $remoteVersion")
-                UpdateStatus.UpdateAvailable(
-                    newVersion = release.tag_name,
-                    releaseName = release.name.ifBlank { "Version ${release.tag_name}" },
-                    changelog = release.body,
-                    downloadUrl = apkAsset.browser_download_url,
-                    apkSize = apkAsset.size
-                )
-            } else {
-                Timber.i("App is up to date (current: $currentVersion, remote: $remoteVersion)")
-                UpdateStatus.UpToDate
+            val apk = release.assets.firstOrNull { it.name.endsWith(".apk") }
+            if (apk != null && isNewer(release.tag, BuildConfig.VERSION_NAME)) {
+                _state.value = UpdateState.Available(release.tag.removePrefix("v"), release.body.trim(), apk.url)
+            } else if (!quiet) {
+                _state.value = UpdateState.UpToDate
             }
-
-            _updateStatus.value = status
-            status
         } catch (e: Exception) {
-            Timber.e(e, "Error checking for updates from GitHub")
-            val status = UpdateStatus.Error(e.localizedMessage ?: "Unknown network error")
-            _updateStatus.value = status
-            status
+            if (e !is IOException && e !is kotlinx.serialization.SerializationException) throw e
+            if (!quiet) _state.value = UpdateState.Failed("Couldn't check for updates. Check your internet connection.")
         }
     }
 
-    suspend fun downloadAndInstall(downloadUrl: String): Result<File> = withContext(ioDispatcher) {
-        _updateStatus.value = UpdateStatus.Downloading(0)
+    suspend fun downloadAndInstall() {
+        val update = _state.value as? UpdateState.Available ?: return
+        if (!context.packageManager.canRequestPackageInstalls()) {
+            context.startActivity(
+                Intent(SystemSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            return // Still "Available": tap again after allowing it.
+        }
         try {
-            val request = Request.Builder()
-                .url(downloadUrl)
-                .header("User-Agent", "MasterCompanion-Updater")
-                .build()
-
-            val response = okHttpClient.newCall(request).execute()
-            if (!response.isSuccessful) {
-                val err = "Download failed: HTTP ${response.code}"
-                _updateStatus.value = UpdateStatus.Error(err)
-                return@withContext Result.failure(IllegalStateException(err))
+            _state.value = UpdateState.Downloading(0)
+            val apk = download(update.url)
+            if (!isOurs(apk)) {
+                apk.delete()
+                _state.value = UpdateState.Failed("The download isn't signed with the same key as this app, so it wasn't installed.")
+                return
             }
+            _state.value = UpdateState.Installing
+            withContext(Dispatchers.IO) { install(apk) }
+        } catch (e: IOException) {
+            Timber.w(e, "Update failed")
+            _state.value = UpdateState.Failed("The download didn't finish. Try again.")
+        }
+    }
 
-            val body = response.body ?: return@withContext Result.failure(IllegalStateException("Empty body"))
-            val totalBytes = body.contentLength()
+    internal fun installFinished(error: String?) {
+        _state.value = if (error == null) UpdateState.Idle else UpdateState.Failed(error)
+    }
 
-            val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            val apkFile = File(updatesDir, "app-release.apk")
-            if (apkFile.exists()) apkFile.delete()
-
-            val inputStream = body.byteStream()
-            val outputStream = FileOutputStream(apkFile)
-
-            val buffer = ByteArray(8192)
-            var bytesRead: Int
-            var downloadedBytes = 0L
-            var lastReportedPercent = -1
-
-            inputStream.use { input ->
-                outputStream.use { output ->
-                    while (input.read(buffer).also { bytesRead = it } != -1) {
-                        output.write(buffer, 0, bytesRead)
-                        downloadedBytes += bytesRead
-
-                        if (totalBytes > 0) {
-                            val percent = ((downloadedBytes * 100) / totalBytes).toInt().coerceIn(0, 100)
-                            if (percent != lastReportedPercent) {
-                                lastReportedPercent = percent
-                                _updateStatus.value = UpdateStatus.Downloading(percent)
-                            }
-                        }
+    private suspend fun download(url: String): File = withContext(Dispatchers.IO) {
+        val file = File(context.cacheDir, "update.apk")
+        http.newCall(Request.Builder().url(url).build()).await().use { r ->
+            if (!r.isSuccessful) throw IOException("Download answered ${r.code}")
+            val body = r.body!!
+            val total = body.contentLength()
+            var done = 0L
+            body.byteStream().use { input ->
+                file.outputStream().use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                        done += n
+                        if (total > 0) _state.value = UpdateState.Downloading((done * 100 / total).toInt())
                     }
                 }
             }
-
-            Timber.i("APK downloaded successfully (${apkFile.length()} bytes) to ${apkFile.absolutePath}")
-
-            // 1. Rigorous Security Verification
-            _updateStatus.value = UpdateStatus.VerifyingSecurity
-            val isSecure = verifyApkSecurity(apkFile)
-            if (!isSecure) {
-                val err = "Security verification failed: APK signature or package identity mismatch!"
-                Timber.e(err)
-                apkFile.delete()
-                _updateStatus.value = UpdateStatus.Error(err)
-                return@withContext Result.failure(SecurityException(err))
-            }
-
-            // 2. Autonomous Installation & Restart
-            _updateStatus.value = UpdateStatus.Installing("Installing update and restarting...")
-            triggerInstallation(apkFile)
-
-            Result.success(apkFile)
-        } catch (e: Exception) {
-            Timber.e(e, "Failed to download and install update")
-            _updateStatus.value = UpdateStatus.Error(e.localizedMessage ?: "Download failed")
-            Result.failure(e)
+            if (total > 0 && done != total) throw IOException("Truncated download")
         }
+        file
     }
 
-    /**
-     * Cryptographically validates that the downloaded APK matches our package identity,
-     * possesses valid signatures matching the installed app, and does not downgrade the version.
-     */
+    /** Android checks the signature again on install; this gives a clear message before it gets that far. */
     @Suppress("DEPRECATION")
-    suspend fun verifyApkSecurity(apkFile: File): Boolean {
-        try {
-            val pm = context.packageManager
-            // Use GET_SIGNATURES to guarantee certificate collection on Android 9 (API 28) and OEM devices.
-            // On API 28+, GET_SIGNING_CERTIFICATES alone does not populate signingInfo for archive files in PackageArchiveInfo (Google Issue #134679772).
-            val archiveFlags = PackageManager.GET_SIGNATURES or if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                PackageManager.GET_SIGNING_CERTIFICATES
-            } else 0
+    private fun isOurs(apk: File): Boolean {
+        val pm = context.packageManager
+        // Android 9 fills in signingInfo for installed apps only, not for APK files.
+        val flags = PackageManager.GET_SIGNATURES or PackageManager.GET_SIGNING_CERTIFICATES
+        val theirs = pm.getPackageArchiveInfo(apk.path, flags) ?: return false
+        val ours = pm.getPackageInfo(context.packageName, flags)
+        fun certs(p: PackageInfo) =
+            (p.signingInfo?.apkContentsSigners ?: p.signatures).orEmpty().map { it.toCharsString() }.toSet()
+        return theirs.packageName == ours.packageName && theirs.longVersionCode >= ours.longVersionCode &&
+            certs(ours).isNotEmpty() && certs(ours) == certs(theirs)
+    }
 
-            val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, archiveFlags)
-            if (archiveInfo == null) {
-                Timber.e("Security Check Failed: Unable to parse downloaded APK archive.")
-                return false
+    private fun install(apk: File) {
+        val installer = context.packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+            setAppPackageName(context.packageName)
+            if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+        }
+        val id = installer.createSession(params)
+        installer.openSession(id).use { session ->
+            session.openWrite("app", 0, apk.length()).use { out ->
+                apk.inputStream().use { it.copyTo(out) }
+                session.fsync(out)
             }
+            val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+            val callback = PendingIntent.getBroadcast(
+                context, id, Intent(context, InstallReceiver::class.java), PendingIntent.FLAG_UPDATE_CURRENT or mutable,
+            )
+            session.commit(callback.intentSender)
+        }
+    }
 
-            // 1. Verify Package Name
-            if (archiveInfo.packageName != context.packageName) {
-                Timber.e("Security Check Failed: Package name mismatch! Expected: ${context.packageName}, Got: ${archiveInfo.packageName}")
-                return false
+    companion object {
+        private const val REPO = "Reapzmedia/master-companion"
+
+        fun isNewer(remote: String, current: String): Boolean {
+            fun parts(v: String) = v.removePrefix("v").substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
+            val r = parts(remote)
+            val c = parts(current)
+            for (i in 0 until maxOf(r.size, c.size)) {
+                val diff = r.getOrElse(i) { 0 } - c.getOrElse(i) { 0 }
+                if (diff != 0) return diff > 0
             }
-
-            // 2. Prevent Downgrade Attack
-            val currentVersionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                pm.getPackageInfo(context.packageName, 0).longVersionCode
-            } else {
-                pm.getPackageInfo(context.packageName, 0).versionCode.toLong()
-            }
-
-            val archiveVersionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                archiveInfo.longVersionCode
-            } else {
-                archiveInfo.versionCode.toLong()
-            }
-
-            if (archiveVersionCode < currentVersionCode) {
-                Timber.e("Security Check Failed: Version downgrade attempted! Current: $currentVersionCode, APK: $archiveVersionCode")
-                return false
-            }
-
-            // 3. Cryptographic Signature Verification
-            val currentPkgInfo = pm.getPackageInfo(context.packageName, archiveFlags)
-
-            fun extractCertificates(info: PackageInfo): List<ByteArray> {
-                val certList = mutableListOf<ByteArray>()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    val signingInfo = info.signingInfo
-                    signingInfo?.signingCertificateHistory?.let { sigs ->
-                        for (sig in sigs) {
-                            certList.add(sig.toByteArray())
-                        }
-                    }
-                    signingInfo?.apkContentsSigners?.let { sigs ->
-                        for (sig in sigs) {
-                            certList.add(sig.toByteArray())
-                        }
-                    }
-                }
-                @Suppress("DEPRECATION")
-                info.signatures?.let { sigs ->
-                    for (sig in sigs) {
-                        certList.add(sig.toByteArray())
-                    }
-                }
-                return certList
-            }
-
-            val currentCerts = extractCertificates(currentPkgInfo)
-            val archiveCerts = extractCertificates(archiveInfo)
-
-            val signaturesMatch = if (currentCerts.isNotEmpty() && archiveCerts.isNotEmpty()) {
-                currentCerts.any { cur ->
-                    archiveCerts.any { arch -> cur.contentEquals(arch) }
-                }
-            } else {
-                Timber.w("Could not extract certificates via PackageArchiveInfo (current: ${currentCerts.size}, archive: ${archiveCerts.size})")
-                rootShell.isRootAvailable()
-            }
-
-            if (!signaturesMatch) {
-                Timber.e("Security Check Failed: APK cryptographic signature does not match installed application key!")
-                return false
-            }
-
-            Timber.i("Security Check PASSED: APK verified authentic (package=${archiveInfo.packageName}, vCode=$archiveVersionCode)")
-            return true
-        } catch (e: Exception) {
-            Timber.e(e, "Exception during APK security verification")
             return false
         }
     }
+}
 
-    private suspend fun triggerInstallation(apkFile: File) {
-        // Option 1: Root Silent Installation with Autonomous Background Relaunch
-        if (rootShell.isRootAvailable()) {
-            Timber.i("Root access detected! Staging APK for silent installation...")
-            val stagedApk = "/data/local/tmp/master-companion-update.apk"
-            val cmd = """
-                cp "${apkFile.absolutePath}" "$stagedApk" && \
-                chmod 644 "$stagedApk" && \
-                pm install -r -d "$stagedApk" && \
-                rm -f "$stagedApk" && \
-                (sh -c 'sleep 2; am start -n com.mastercompanion/.MainActivity' &)
-            """.trimIndent().replace("\n", " ")
+@AndroidEntryPoint
+class InstallReceiver : BroadcastReceiver() {
+    @Inject lateinit var updates: UpdateRepository
 
-            val result = rootShell.execute(cmd)
-            val output = result.getOrNull() ?: ""
-            if (result.isSuccess && (output.contains("Success", ignoreCase = true) || output.isBlank())) {
-                Timber.i("Silent root installation executed successfully! App will restart automatically.")
-                _updateStatus.value = UpdateStatus.Idle
-                return
-            } else {
-                Timber.w("Silent root installation returned: $output. Attempting PackageInstaller session.")
+    override fun onReceive(context: Context, intent: Intent) {
+        when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                    ?.let { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             }
-        }
-
-        // Option 2: Android Native PackageInstaller Session (Self-Install with Auto-Restart via ACTION_MY_PACKAGE_REPLACED)
-        withContext(ioDispatcher) {
-            installViaPackageInstallerSession(apkFile)
-        }
-    }
-
-    private fun installViaPackageInstallerSession(apkFile: File) {
-        try {
-            val packageInstaller = context.packageManager.packageInstaller
-            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-                setAppPackageName(context.packageName)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    // Android 12+: allows self-install without prompting user
-                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
-                }
-            }
-
-            val sessionId = packageInstaller.createSession(params)
-            val session = packageInstaller.openSession(sessionId)
-
-            session.openWrite("package", 0, apkFile.length()).use { out ->
-                apkFile.inputStream().use { input ->
-                    input.copyTo(out)
-                }
-                session.fsync(out)
-            }
-
-            val intent = Intent(context, InstallStatusReceiver::class.java).apply {
-                action = InstallStatusReceiver.ACTION_INSTALL_STATUS
-            }
-            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-            } else {
-                PendingIntent.FLAG_UPDATE_CURRENT
-            }
-            val pendingIntent = PendingIntent.getBroadcast(context, sessionId, intent, flags)
-
-            session.commit(pendingIntent.intentSender)
-            session.close()
-            Timber.i("PackageInstaller session $sessionId committed successfully.")
-        } catch (e: Exception) {
-            Timber.e(e, "PackageInstaller session failed. Falling back to PackageInstaller Intent.")
-            fallbackToPackageInstallerIntent(apkFile)
-        }
-    }
-
-    private fun fallbackToPackageInstallerIntent(apkFile: File) {
-        try {
-            val contentUri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                apkFile
+            PackageInstaller.STATUS_SUCCESS -> updates.installFinished(null)
+            PackageInstaller.STATUS_FAILURE_ABORTED -> updates.installFinished("Update cancelled.")
+            else -> updates.installFinished(
+                "Android couldn't install the update: ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}",
             )
-            val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(contentUri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(installIntent)
-        } catch (e: Exception) {
-            Timber.e(e, "Error launching fallback PackageInstaller intent")
         }
-    }
-
-    fun dismissUpdate() {
-        _updateStatus.value = UpdateStatus.Idle
-    }
-
-    /**
-     * Compares two semantic version strings (e.g. "1.0.1" vs "1.0.0").
-     */
-    fun isNewerVersion(remote: String, current: String): Boolean {
-        try {
-            val remoteParts = remote.split(".").map { it.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 0 }
-            val currentParts = current.split(".").map { it.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 0 }
-
-            val maxLen = maxOf(remoteParts.size, currentParts.size)
-            for (i in 0 until maxLen) {
-                val r = remoteParts.getOrElse(i) { 0 }
-                val c = currentParts.getOrElse(i) { 0 }
-                if (r > c) return true
-                if (r < c) return false
-            }
-        } catch (_: Exception) {}
-        return false
     }
 }

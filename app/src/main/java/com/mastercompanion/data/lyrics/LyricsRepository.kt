@@ -1,257 +1,147 @@
 package com.mastercompanion.data.lyrics
 
-import com.mastercompanion.di.IoDispatcher
-import com.mastercompanion.domain.model.LyricLine
-import com.mastercompanion.domain.model.TrackLyrics
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.withContext
-import timber.log.Timber
-import java.util.concurrent.ConcurrentHashMap
-import java.util.regex.Pattern
+import com.mastercompanion.BuildConfig
+import com.mastercompanion.data.await
+import com.mastercompanion.di.AppJson
+import java.io.IOException
+import java.util.Collections
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.abs
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
+data class LyricLine(val atMs: Long, val text: String)
+
+/** [synced] is false for plain lyrics: there are no real timestamps, so nothing should be highlighted. */
+data class Lyrics(val lines: List<LyricLine>, val synced: Boolean) {
+    /** Index of the line being sung, or -1 before the first one. */
+    fun lineAt(positionMs: Long): Int {
+        if (!synced) return -1
+        var lo = 0
+        var hi = lines.size - 1
+        var found = -1
+        while (lo <= hi) {
+            val mid = (lo + hi) / 2
+            if (lines[mid].atMs <= positionMs) { found = mid; lo = mid + 1 } else hi = mid - 1
+        }
+        return found
+    }
+}
+
+sealed interface LyricsState {
+    data object Loading : LyricsState
+    data class Found(val lyrics: Lyrics) : LyricsState
+    data object None : LyricsState
+    data object Instrumental : LyricsState
+    data object Offline : LyricsState
+}
+
+@Serializable
+private data class LrcDto(
+    val duration: Double? = null,
+    val instrumental: Boolean = false,
+    val plainLyrics: String? = null,
+    val syncedLyrics: String? = null,
+)
+
+/** Time-synced lyrics from lrclib.net. */
 @Singleton
-class LyricsRepository @Inject constructor(
-    private val lrclibApi: LrclibApi,
-    private val lyricsOvhApi: LyricsOvhApi,
-    @IoDispatcher private val ioDispatcher: CoroutineDispatcher
-) {
-    private val cache = ConcurrentHashMap<String, TrackLyrics>()
-    private val lrcPattern = Pattern.compile("^\\[(\\d{1,2}):(\\d{2}(?:\\.\\d{1,3})?)\\]\\s*(.*)$")
+class LyricsRepository @Inject constructor(private val http: OkHttpClient) {
 
-    suspend fun getLyrics(
-        title: String,
-        artist: String,
-        album: String = "",
-        durationMs: Long = 0L
-    ): TrackLyrics? = withContext(ioDispatcher) {
-        if (title.isBlank() || artist.isBlank()) return@withContext null
+    /** Replaced by tests. */
+    internal var baseUrl = "https://lrclib.net/api/"
 
-        val cacheKey = "${artist.trim().lowercase()}_${title.trim().lowercase()}"
-        cache[cacheKey]?.let { return@withContext it }
+    private val cache = Collections.synchronizedMap(object : LinkedHashMap<String, LyricsState>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<String, LyricsState>?) = size > 60
+    })
 
-        val cleanTitle = sanitizeTitle(title)
-        val primaryArtist = extractPrimaryArtist(artist)
-        val durationSeconds = if (durationMs > 0) (durationMs / 1000).toInt() else null
-
-        Timber.d("Searching lyrics for '$title' ($cleanTitle) by '$artist' ($primaryArtist)")
-
-        var fallbackPlainLyrics: String? = null
-
-        // ═══════════════════════════════════════════════════════════
-        // Tier 1: LRCLIB Exact Match (api/get with raw metadata)
-        // ═══════════════════════════════════════════════════════════
-        try {
-            val resp = lrclibApi.getLyrics(
-                trackName = title.trim(),
-                artistName = artist.trim(),
-                albumName = album.trim().takeIf { it.isNotBlank() },
-                durationSeconds = durationSeconds
-            )
-            if (resp.isSuccessful && resp.body() != null) {
-                val body = resp.body()!!
-                if (!body.syncedLyrics.isNullOrBlank()) {
-                    val parsed = parseLrc(body.syncedLyrics, trackId = cacheKey)
-                    if (parsed.lines.isNotEmpty()) {
-                        cache[cacheKey] = parsed
-                        Timber.i("Found synced lyrics via LRCLIB exact for '$cleanTitle'")
-                        return@withContext parsed
-                    }
-                }
-                if (!body.plainLyrics.isNullOrBlank() && fallbackPlainLyrics == null) {
-                    fallbackPlainLyrics = body.plainLyrics
-                }
-            }
-        } catch (e: Exception) {
-            Timber.d("Tier 1 LRCLIB exact raw failed: ${e.message}")
+    suspend fun find(title: String, artist: String, album: String, durationMs: Long): LyricsState {
+        val key = "$artist|$title|${durationMs / 1000}".lowercase()
+        cache[key]?.let { return it }
+        return try {
+            search(title.trim(), artist.trim(), album.trim(), durationMs / 1000.0).also { cache[key] = it }
+        } catch (_: IOException) {
+            LyricsState.Offline // Not cached, so it is looked up again once there is a connection.
         }
+    }
 
-        // ═══════════════════════════════════════════════════════════
-        // Tier 2: LRCLIB Exact with Cleaned Title & Primary Artist
-        // (no album or strict duration constraint to avoid mismatch)
-        // ═══════════════════════════════════════════════════════════
-        if (cleanTitle != title.trim() || primaryArtist != artist.trim()) {
+    private suspend fun search(title: String, artist: String, album: String, seconds: Double): LyricsState {
+        val cleanTitle = cleanTitle(title)
+        val mainArtist = mainArtist(artist)
+        val exact = get<LrcDto>("get") {
+            addQueryParameter("track_name", title)
+            addQueryParameter("artist_name", mainArtist)
+            if (album.isNotBlank()) addQueryParameter("album_name", album)
+            if (seconds > 0) addQueryParameter("duration", seconds.toInt().toString())
+        }
+        exact?.toState()?.takeIf { it is LyricsState.Instrumental || (it is LyricsState.Found && it.lyrics.synced) }
+            ?.let { return it }
+
+        val candidates = listOfNotNull(exact) + get<List<LrcDto>>("search") {
+            addQueryParameter("track_name", cleanTitle)
+            addQueryParameter("artist_name", mainArtist)
+        }.orEmpty()
+        return best(candidates, seconds)?.toState() ?: LyricsState.None
+    }
+
+    /** Live and extended versions share a title; only timestamps from a recording of the same length line up. */
+    private fun best(all: List<LrcDto>, seconds: Double): LrcDto? {
+        fun off(d: LrcDto) = if (d.duration == null || seconds <= 0) 0.0 else abs(d.duration - seconds)
+        return all.filter { !it.syncedLyrics.isNullOrBlank() && off(it) <= 4 }.minByOrNull(::off)
+            ?: all.filter { !it.plainLyrics.isNullOrBlank() }.minByOrNull(::off)
+            ?: all.firstOrNull { it.instrumental && off(it) <= 4 }
+    }
+
+    private fun LrcDto.toState(): LyricsState? {
+        parseLrc(syncedLyrics.orEmpty()).takeIf { it.isNotEmpty() }?.let { return LyricsState.Found(Lyrics(it, true)) }
+        if (instrumental) return LyricsState.Instrumental
+        val plain = plainLyrics.orEmpty().lines().map { it.trim() }.dropWhile { it.isEmpty() }.dropLastWhile { it.isEmpty() }
+        return if (plain.isEmpty()) null else LyricsState.Found(Lyrics(plain.map { LyricLine(0, it) }, false))
+    }
+
+    private suspend inline fun <reified T> get(path: String, query: HttpUrl.Builder.() -> Unit): T? {
+        val url = (baseUrl + path).toHttpUrl().newBuilder().apply(query).build()
+        val request = Request.Builder().url(url)
+            .header("User-Agent", "MasterCompanion/${BuildConfig.VERSION_NAME}").build()
+        return http.newCall(request).await().use { r ->
+            if (r.code >= 500) throw IOException("lrclib ${r.code}")
+            if (!r.isSuccessful) return null
             try {
-                val resp = lrclibApi.getLyrics(
-                    trackName = cleanTitle,
-                    artistName = primaryArtist
-                )
-                if (resp.isSuccessful && resp.body() != null) {
-                    val body = resp.body()!!
-                    if (!body.syncedLyrics.isNullOrBlank()) {
-                        val parsed = parseLrc(body.syncedLyrics, trackId = cacheKey)
-                        if (parsed.lines.isNotEmpty()) {
-                            cache[cacheKey] = parsed
-                            Timber.i("Found synced lyrics via LRCLIB clean get for '$cleanTitle'")
-                            return@withContext parsed
-                        }
-                    }
-                    if (!body.plainLyrics.isNullOrBlank() && fallbackPlainLyrics == null) {
-                        fallbackPlainLyrics = body.plainLyrics
-                    }
-                }
-            } catch (e: Exception) {
-                Timber.d("Tier 2 LRCLIB clean get failed: ${e.message}")
+                AppJson.decodeFromString<T>(r.body!!.string())
+            } catch (_: SerializationException) {
+                null
             }
         }
-
-        // ═══════════════════════════════════════════════════════════
-        // Tier 3: LRCLIB Structured Search (track_name + artist_name)
-        // ═══════════════════════════════════════════════════════════
-        try {
-            val resp = lrclibApi.searchLyrics(
-                trackName = cleanTitle,
-                artistName = primaryArtist
-            )
-            if (resp.isSuccessful && !resp.body().isNullOrEmpty()) {
-                val list = resp.body()!!
-                // First look for any item with synced lyrics
-                val syncedMatch = list.firstOrNull { !it.syncedLyrics.isNullOrBlank() }
-                if (syncedMatch != null) {
-                    val parsed = parseLrc(syncedMatch.syncedLyrics!!, trackId = cacheKey)
-                    if (parsed.lines.isNotEmpty()) {
-                        cache[cacheKey] = parsed
-                        Timber.i("Found synced lyrics via LRCLIB structured search for '$cleanTitle'")
-                        return@withContext parsed
-                    }
-                }
-                if (fallbackPlainLyrics == null) {
-                    fallbackPlainLyrics = list.firstOrNull { !it.plainLyrics.isNullOrBlank() }?.plainLyrics
-                }
-            }
-        } catch (e: Exception) {
-            Timber.d("Tier 3 LRCLIB structured search failed: ${e.message}")
-        }
-
-        // ═══════════════════════════════════════════════════════════
-        // Tier 4: LRCLIB Full-Text Fuzzy Search (query = "$cleanTitle $primaryArtist")
-        // ═══════════════════════════════════════════════════════════
-        try {
-            val resp = lrclibApi.searchLyrics(query = "$cleanTitle $primaryArtist")
-            if (resp.isSuccessful && !resp.body().isNullOrEmpty()) {
-                val list = resp.body()!!
-                val syncedMatch = list.firstOrNull { !it.syncedLyrics.isNullOrBlank() }
-                if (syncedMatch != null) {
-                    val parsed = parseLrc(syncedMatch.syncedLyrics!!, trackId = cacheKey)
-                    if (parsed.lines.isNotEmpty()) {
-                        cache[cacheKey] = parsed
-                        Timber.i("Found synced lyrics via LRCLIB fuzzy query for '$cleanTitle'")
-                        return@withContext parsed
-                    }
-                }
-                if (fallbackPlainLyrics == null) {
-                    fallbackPlainLyrics = list.firstOrNull { !it.plainLyrics.isNullOrBlank() }?.plainLyrics
-                }
-            }
-        } catch (e: Exception) {
-            Timber.d("Tier 4 LRCLIB fuzzy search failed: ${e.message}")
-        }
-
-        // ═══════════════════════════════════════════════════════════
-        // Tier 5: Secondary Lyrics API (Lyrics.ovh)
-        // ═══════════════════════════════════════════════════════════
-        if (fallbackPlainLyrics.isNullOrBlank()) {
-            try {
-                val resp = lyricsOvhApi.getLyrics(
-                    artist = primaryArtist,
-                    title = cleanTitle
-                )
-                if (resp.isSuccessful && resp.body() != null) {
-                    val text = resp.body()!!.lyrics
-                    if (!text.isNullOrBlank()) {
-                        fallbackPlainLyrics = text
-                        Timber.i("Found plain lyrics via Lyrics.ovh for '$cleanTitle' by '$primaryArtist'")
-                    }
-                }
-            } catch (e: Exception) {
-                Timber.d("Tier 5 Lyrics.ovh failed: ${e.message}")
-            }
-        }
-
-        // ═══════════════════════════════════════════════════════════
-        // Tier 6: Plain Lyrics to Paced Lyrics Fallback
-        // ═══════════════════════════════════════════════════════════
-        if (!fallbackPlainLyrics.isNullOrBlank()) {
-            val parsedPlain = parsePlainLyrics(fallbackPlainLyrics, durationMs, trackId = cacheKey)
-            if (parsedPlain.lines.isNotEmpty()) {
-                cache[cacheKey] = parsedPlain
-                Timber.i("Using plain lyrics fallback (${parsedPlain.lines.size} lines) for '$cleanTitle'")
-                return@withContext parsedPlain
-            }
-        }
-
-        Timber.w("No lyrics found across all providers for '$title' by '$artist'")
-        null
     }
 
-    fun sanitizeTitle(rawTitle: String): String {
-        var title = rawTitle.trim()
-        // 1. Remove feat/featuring in brackets: [feat. Daft Punk] or (feat. Drake)
-        title = title.replace(Regex("""\s*[\(\[]\s*(?:feat\.?|featuring|with|ft\.)\s+[^)\]]+[\)\]]""", RegexOption.IGNORE_CASE), "")
-        // 2. Remove remaster/deluxe/bonus in brackets: (Remastered 2021), [Deluxe Edition], (Live), (Bonus Track)
-        title = title.replace(Regex("""\s*[\(\[]\s*(?:remaster(?:ed)?(?:\s*\d{4})?|deluxe|bonus(?:\s*track)?|live(?:\s*at\s*[^)\]]+)?|radio\s*edit|acoustic|official\s*audio|official\s*video|music\s*video|single\s*version|album\s*version|explicit\s*version)\s*[\)\]]""", RegexOption.IGNORE_CASE), "")
-        // 3. Remove trailing "- Remastered...", "- Live...", "- Single Version...", "- 2011 Remaster"
-        title = title.replace(Regex("""\s*-\s*(?:remaster(?:ed)?(?:\s*\d{4})?|\d{4}\s*remaster(?:ed)?|deluxe(?:\s*edition)?|single(?:\s*version)?|radio(?:\s*edit)?|bonus(?:\s*track)?|live(?:\s*at\s*[^-\n]+)?|acoustic(?:\s*version)?|explicit(?:\s*version)?|mono(?:\s*version)?|stereo(?:\s*version)?|anniversary(?:\s*edition)?).*""", RegexOption.IGNORE_CASE), "")
-        return title.trim().ifBlank { rawTitle.trim() }
-    }
+    companion object {
+        private val STAMP = Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?]""")
+        private const val EXTRA = """(?:\d{4}\s+)?(?:remaster(?:ed)?|deluxe|bonus|live|radio|acoustic|official|single|album|explicit|mono|stereo|anniversary)\b"""
+        private val FEATURING = Regex("""\s*[(\[]\s*(?:feat\.?|featuring|with|ft\.?)\s[^)\]]*[)\]]""", RegexOption.IGNORE_CASE)
+        private val BRACKETED = Regex("""\s*[(\[]\s*$EXTRA[^)\]]*[)\]]""", RegexOption.IGNORE_CASE)
+        private val TRAILING = Regex("""\s+-\s+$EXTRA.*$""", RegexOption.IGNORE_CASE)
 
-    fun extractPrimaryArtist(rawArtist: String): String {
-        val delimiters = listOf(",", "&", " feat.", " ft.", " featuring ")
-        var primary = rawArtist.trim()
-        for (d in delimiters) {
-            if (primary.contains(d, ignoreCase = true)) {
-                primary = primary.split(Regex(Regex.escape(d), RegexOption.IGNORE_CASE))[0].trim()
+        /** Handles several stamps on one line and 1 to 3 digits of fraction. */
+        fun parseLrc(text: String): List<LyricLine> = text.lines().flatMap { raw ->
+            val stamps = STAMP.findAll(raw).toList()
+            if (stamps.isEmpty()) return@flatMap emptyList()
+            val words = raw.substring(stamps.last().range.last + 1).trim()
+            stamps.map { m ->
+                val (min, sec, frac) = m.destructured
+                val ms = if (frac.isEmpty()) 0 else frac.padEnd(3, '0').toLong()
+                LyricLine(min.toLong() * 60_000 + sec.toLong() * 1_000 + ms, words)
             }
-        }
-        return primary.ifBlank { rawArtist.trim() }
-    }
+        }.sortedBy { it.atMs }
 
-    fun parseLrc(lrcContent: String, trackId: String = ""): TrackLyrics {
-        val lines = mutableListOf<LyricLine>()
-        val rawLines = lrcContent.lines()
+        fun cleanTitle(title: String): String =
+            title.replace(FEATURING, "").replace(BRACKETED, "").replace(TRAILING, "").trim().ifEmpty { title.trim() }
 
-        for (line in rawLines) {
-            val trimmed = line.trim()
-            if (trimmed.isBlank() || trimmed.startsWith("[ar:") || trimmed.startsWith("[al:") ||
-                trimmed.startsWith("[ti:") || trimmed.startsWith("[by:") || trimmed.startsWith("[re:") ||
-                trimmed.startsWith("[length:") || trimmed.startsWith("[offset:")
-            ) {
-                continue
-            }
-
-            val matcher = lrcPattern.matcher(trimmed)
-            if (matcher.matches()) {
-                val minutes = matcher.group(1)?.toLongOrNull() ?: 0L
-                val seconds = matcher.group(2)?.toDoubleOrNull() ?: 0.0
-                val words = matcher.group(3)?.trim() ?: ""
-
-                val timestampMs = (minutes * 60_000L) + (seconds * 1000.0).toLong()
-                lines.add(LyricLine(startTimeMs = timestampMs, words = words))
-            }
-        }
-
-        lines.sortBy { it.startTimeMs }
-        return TrackLyrics(trackId = trackId, lines = lines, isSynced = true)
-    }
-
-    fun parsePlainLyrics(plainText: String, durationMs: Long, trackId: String = ""): TrackLyrics {
-        val rawLines = plainText.lines()
-            .map { it.trim() }
-            .filter { it.isNotBlank() && !it.startsWith("Paroles de la chanson") }
-
-        if (rawLines.isEmpty()) return TrackLyrics()
-
-        val totalMs = if (durationMs > 0) durationMs else (rawLines.size * 4000L)
-        val introMs = (totalMs * 0.06).toLong()
-        val singingMs = (totalMs * 0.88).toLong()
-        val stepMs = (singingMs / rawLines.size.coerceAtLeast(1)).coerceAtLeast(1500L)
-
-        val lines = rawLines.mapIndexed { index, words ->
-            val timestamp = (introMs + (index * stepMs)).coerceAtMost(totalMs)
-            LyricLine(startTimeMs = timestamp, words = words)
-        }
-
-        return TrackLyrics(trackId = trackId, lines = lines, isSynced = false)
+        /** Spotify separates artists with ", ". Splitting on "&" would break names like Simon & Garfunkel. */
+        fun mainArtist(artist: String): String = artist.substringBefore(", ").trim()
     }
 }

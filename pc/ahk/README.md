@@ -1,18 +1,20 @@
-# Master Companion — AutoHotkey Macro Bridge
+# Macro pad
 
-This script enables physical USB macro keypads (such as Huali Tech, stream decks, or mechanical numpads) to trigger native functions on your rooted Android standby dashboard.
+Sends keys from a macro pad on the PC to the dock.
 
-## Requirements
-- Windows 10 / 11
-- [AutoHotkey v2.0+](https://www.autohotkey.com/) installed
+1. Install [AutoHotkey v2](https://www.autohotkey.com).
+2. On the phone, open Settings > Macro pad and turn on Remote control.
+3. Copy the address and token shown there into the top of `companion_bridge.ahk`.
+4. Run the script. For it to start with Windows, put a shortcut to it in the folder that `shell:startup` opens.
 
-## Quick Start
-1. Open `companion_bridge.ahk` in any text editor.
-2. Set `ANDROID_IP` to your phone's Wi-Fi IP address (or `127.0.0.1` if using ADB reverse tethering).
-3. Set `AUTH_TOKEN` from the Android app's Settings > Network screen.
-4. Double-click `companion_bridge.ahk` to run.
-5. A green tooltip `✅ Connected to Master Companion` will appear in the top-left if communication succeeds.
+The keys F13 to F24 are set up as examples. Change them in the script.
 
-## Auto-Start with Windows
-1. Press `Win + R`, type `shell:startup`, and press Enter.
-2. Right-click and create a shortcut to `companion_bridge.ahk` in that folder.
+**Over USB.** Run `pc/scripts/setup_usb.bat` and use `127.0.0.1` as the address.
+
+**Test without a macro pad:**
+
+```
+pc\scripts\test_command_bridge.ps1 -Ip 192.168.1.42 -Token <token> -Action play_pause
+```
+
+Actions: `play_pause`, `next`, `previous`, `like`, `shuffle`, `repeat`, `volume_up`, `volume_down`, `set_volume`, `wake`, `navigate`, `toggle_charge_limit` and `set_brightness`.

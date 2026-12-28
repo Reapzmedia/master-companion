@@ -4,7 +4,6 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.hilt)
     alias(libs.plugins.ksp)
-    alias(libs.plugins.google.services)
 }
 
 android {
@@ -13,147 +12,85 @@ android {
 
     defaultConfig {
         applicationId = "com.mastercompanion"
-        minSdk = 28
+        minSdk = 28 // Android 9, Huawei P20 Lite
         targetSdk = 34
-        versionCode = 7
-        versionName = "1.0.6"
-
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
-        vectorDrawables {
-            useSupportLibrary = true
-        }
+        versionCode = 8
+        versionName = "2.0.0"
     }
 
     buildTypes {
-        debug {
-            isMinifyEnabled = false
-            // Enable StrictMode in debug
-            buildConfigField("boolean", "ENABLE_STRICT_MODE", "true")
-        }
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            // R8 matters here: Compose is noticeably smoother on the P20 Lite's CPU once optimised.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            // Same key as every release so far, so 1.x installs can update in place.
             signingConfig = signingConfigs.getByName("debug")
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
-            buildConfigField("boolean", "ENABLE_STRICT_MODE", "false")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
 
     compileOptions {
-        // Enable core library desugaring for java.time on API 28
-        isCoreLibraryDesugaringEnabled = true
-        sourceCompatibility = JavaVersion.VERSION_1_8
-        targetCompatibility = JavaVersion.VERSION_1_8
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
-
     kotlinOptions {
-        jvmTarget = "1.8"
+        jvmTarget = "17"
+        freeCompilerArgs += listOf(
+            "-opt-in=androidx.compose.foundation.ExperimentalFoundationApi",
+            "-opt-in=androidx.compose.ui.text.ExperimentalTextApi",
+        )
     }
-
     buildFeatures {
         compose = true
         buildConfig = true
     }
-
     composeOptions {
         kotlinCompilerExtensionVersion = libs.versions.compose.compiler.get()
     }
-
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        // Saves pictures of every screen: ./gradlew :app:testDebugUnitTest -Pscreens
+        unitTests.all { if (project.hasProperty("screens")) it.systemProperty("roborazzi.test.record", "true") }
+    }
     packaging {
-        resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
-            excludes += "/META-INF/INDEX.LIST"
-            excludes += "/META-INF/io.netty.*"
-        }
+        resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
 }
 
 dependencies {
-    // Core library desugaring (java.time on API 28)
-    coreLibraryDesugaring(libs.desugar.jdk)
-
-    // AndroidX Core
     implementation(libs.core.ktx)
     implementation(libs.activity.compose)
-
-    // Compose
-    val composeBom = platform(libs.compose.bom)
-    implementation(composeBom)
+    implementation(platform(libs.compose.bom))
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons)
     implementation(libs.compose.foundation)
     implementation(libs.compose.ui)
-    implementation(libs.compose.ui.graphics)
-    implementation(libs.compose.ui.tooling.preview)
-    implementation(libs.compose.runtime)
-    debugImplementation(libs.compose.ui.tooling)
-
-    // Navigation
-    implementation(libs.navigation.compose)
-
-    // Lifecycle
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.lifecycle.service)
+    implementation(libs.datastore.preferences)
+    implementation(libs.browser)
 
-    // Hilt DI
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation(libs.hilt.navigation.compose)
 
-    // Networking (Spotify API)
-    implementation(libs.retrofit)
     implementation(libs.okhttp)
-    implementation(libs.okhttp.logging)
-    implementation(libs.retrofit.kotlinx)
-
-    // Ktor Server (Command Bridge)
-    implementation(libs.ktor.server.core)
-    implementation(libs.ktor.server.cio)
-    implementation(libs.ktor.server.content.negotiation)
-    implementation(libs.ktor.serialization.json)
-    implementation(libs.ktor.server.status.pages)
-
-    // Image Loading
     implementation(libs.coil.compose)
-
-    // Serialization
     implementation(libs.kotlinx.serialization.json)
-
-    // Coroutines
     implementation(libs.coroutines.android)
-
-    // DataStore
-    implementation(libs.datastore.preferences)
-
-    // Security
-    implementation(libs.security.crypto)
-
-    // Browser (OAuth Custom Tabs)
-    implementation(libs.browser)
-
-    // Logging
     implementation(libs.timber)
-
-    // Firebase (Zero-Password Cloud Vault)
-    val firebaseBom = platform(libs.firebase.bom)
-    implementation(firebaseBom)
-    implementation(libs.firebase.auth)
-    implementation(libs.firebase.firestore)
-    implementation(libs.firebase.messaging)
-    implementation(libs.coroutines.play.services)
-
-    // QR Code Generation & Scanning
+    implementation(libs.profileinstaller) // Precompiles Compose on installs that don't come from a store.
     implementation(libs.zxing.core)
     implementation(libs.zxing.android.embedded)
 
-    // Testing
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)
-    testImplementation(libs.mockk)
-    testImplementation(libs.turbine)
+    testImplementation(libs.okhttp.mockwebserver)
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
+    debugImplementation(libs.compose.ui.test.manifest)
 }

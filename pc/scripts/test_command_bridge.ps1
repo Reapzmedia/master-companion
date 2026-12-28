@@ -1,61 +1,15 @@
+# Checks the dock from the PC. Example:
+#   .\test_command_bridge.ps1 -Ip 192.168.1.42 -Token <token from the app> -Action play_pause
 param (
-    [string]$TargetIp = "127.0.0.1",
-    [int]$Port = 8420,
-    [string]$AuthToken = "master-companion-default-token",
-    [string]$Action = "ping"
+    [string]$Ip = "127.0.0.1",
+    [Parameter(Mandatory = $true)][string]$Token,
+    [string]$Action = "status"
 )
-
-$baseUrl = "http://${TargetIp}:${Port}"
-
-Write-Host "================================================================" -ForegroundColor Cyan
-Write-Host " Master Companion — Command Bridge HTTP Client Test" -ForegroundColor Cyan
-Write-Host " Target URL: $baseUrl" -ForegroundColor Cyan
-Write-Host "================================================================" -ForegroundColor Cyan
-
-switch ($Action.ToLower()) {
-    "ping" {
-        Write-Host "`n[TEST] Sending GET /ping..." -ForegroundColor Yellow
-        try {
-            $resp = Invoke-RestMethod -Uri "$baseUrl/ping" -Method GET -TimeoutSec 3
-            Write-Host "Response: $($resp | ConvertTo-Json -Compress)" -ForegroundColor Green
-        } catch {
-            Write-Host "Failed: $_" -ForegroundColor Red
-        }
-    }
-    "status" {
-        Write-Host "`n[TEST] Sending GET /status..." -ForegroundColor Yellow
-        try {
-            $resp = Invoke-RestMethod -Uri "$baseUrl/status" -Method GET -TimeoutSec 3
-            Write-Host "Response: $($resp | ConvertTo-Json)" -ForegroundColor Green
-        } catch {
-            Write-Host "Failed: $_" -ForegroundColor Red
-        }
-    }
-    "commands" {
-        Write-Host "`n[TEST] Sending GET /commands..." -ForegroundColor Yellow
-        try {
-            $resp = Invoke-RestMethod -Uri "$baseUrl/commands" -Method GET -TimeoutSec 3
-            Write-Host "Response: $($resp | ConvertTo-Json)" -ForegroundColor Green
-        } catch {
-            Write-Host "Failed: $_" -ForegroundColor Red
-        }
-    }
-    default {
-        Write-Host "`n[TEST] Sending POST /command (action: $Action)..." -ForegroundColor Yellow
-        $headers = @{
-            "Content-Type" = "application/json"
-            "X-Auth-Token" = $AuthToken
-        }
-        $body = @{
-            action = $Action
-            params = @{}
-        } | ConvertTo-Json
-
-        try {
-            $resp = Invoke-RestMethod -Uri "$baseUrl/command" -Method POST -Headers $headers -Body $body -TimeoutSec 3
-            Write-Host "Response: $($resp | ConvertTo-Json)" -ForegroundColor Green
-        } catch {
-            Write-Host "Failed: $_" -ForegroundColor Red
-        }
-    }
+$base = "http://${Ip}:8420"
+$headers = @{ "X-Auth-Token" = $Token }
+if ($Action -eq "status") {
+    Invoke-RestMethod "$base/status" -Headers $headers -TimeoutSec 5
+} else {
+    $body = @{ action = $Action; params = @{} } | ConvertTo-Json
+    Invoke-RestMethod "$base/command" -Method Post -Headers $headers -Body $body -ContentType "application/json" -TimeoutSec 10
 }

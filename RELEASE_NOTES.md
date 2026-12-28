@@ -1,23 +1,24 @@
-# ⚡ Master Companion v1.0.6: Cloud-Relayed Wake Gateway & Zero-Password QR Sync
+# Master Companion 2.0.0
 
-### What's New in v1.0.6
-- **Worldwide Cloud-Relayed Wake Gateway (Phase 8)**:
-  - Zero-Password QR pairing linking Desk Host (docked tablet/phone) and Pocket Waker (everyday phone).
-  - Encrypted cloud vault with 6-digit pairing key fallback (`XXX-XXX`) via Firebase Anonymous Auth & Cloud Firestore.
-  - Zero-root requirement: standard Android SDK networking supported on Android 9+ (API 28–34).
-- **Dual LAN + Cloud Wake Engine**:
-  - Direct local LAN HTTP trigger (`:8420/api/wol`) with instant 2ms execution when connected to home Wi-Fi.
-  - Automatic Cloud Firestore fallback when outside home Wi-Fi over 4G/5G mobile networks.
-- **Hardware-Free PC Auto-Detection**:
-  - Subnet scanner using NetBIOS Node Status queries (UDP port 137) to discover target PC hostname and MAC address without any companion software on the PC.
-  - Subnet broadcast calculator automatically configures targeted Wake-on-LAN broadcast IP.
-  - Boot verification via TCP port 445 probe, tracking boot duration down to the millisecond.
-- **Tactile Pocket Remote & Quick Access**:
-  - Dedicated tactile Pocket Remote view with live boot stopwatch and milestone progression.
-  - Android Quick Settings Tile (`QuickWakeTileService`) to wake PC from the notification shade without opening the app.
-  - 1x1 Home Screen Widget (`QuickWakeWidget`) for instant one-tap PC powering.
-  - Natural portrait launch orientation for Pocket Waker devices.
+Rebuilt from the ground up.
 
-### Installation & Updates
-- **Direct Download**: Download `app-release.apk` below and install onto your device.
-- **In-App Updater**: Open Settings (Page 1) and tap **Check for Updates** to download and install v1.0.6 over the air.
+### New
+- Six themes, nine clock styles and five lyrics layouts.
+- The menu and buttons fade away on the clock and music pages.
+- Waking the PC works from any network, through a phone, Raspberry Pi or NAS at home.
+- New views for music: Vinyl, Lyrics, Clock and Artwork.
+
+### Fixed
+- Battery current was misread on phones that report milliamps, and missing values were made up. Values the phone doesn't report are now left out.
+- Setting a charge limit could freeze the battery reading.
+- Spotify no longer signs out by itself, crashes when resuming, or breaks on podcasts and local files.
+- The macro pad bridge had a shared default token. Each phone now makes its own.
+
+### Removed
+- Audio from the PC.
+- Firebase.
+
+### After updating
+- Connect Spotify again under Settings > Music.
+- Pair the phones again under Settings > Wake PC.
+- Copy the new token from Settings > Macro pad into `companion_bridge.ahk`.

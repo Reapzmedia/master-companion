@@ -1,720 +1,412 @@
 package com.mastercompanion.data.spotify
 
-import com.mastercompanion.data.prefs.PreferencesRepository
-import com.mastercompanion.data.spotify.dto.SpotifyDeviceDto
-import com.mastercompanion.data.spotify.dto.SpotifyTransferBody
-import com.mastercompanion.di.DefaultDispatcher
-import com.mastercompanion.domain.model.SpotifyTrack
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import timber.log.Timber
+import android.os.SystemClock
+import com.mastercompanion.data.Prefs
+import com.mastercompanion.di.AppScope
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import timber.log.Timber
 
 @Singleton
 class SpotifyRepository @Inject constructor(
-    private val spotifyApi: SpotifyApi,
-    private val authManager: SpotifyAuthManager,
-    private val preferencesRepository: PreferencesRepository,
-    @DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher
+    private val api: SpotifyApi,
+    private val auth: SpotifyAuth,
+    private val prefs: Prefs,
+    @AppScope private val scope: CoroutineScope,
 ) {
-    private val scope = CoroutineScope(defaultDispatcher)
+    val connection = auth.connection
 
-    // Empty initial state when no active Spotify session
-    private val _currentTrack = MutableStateFlow<SpotifyTrack?>(null)
-    val currentTrack: StateFlow<SpotifyTrack?> = _currentTrack.asStateFlow()
+    private val _playback = MutableStateFlow(Playback())
+    val playback: StateFlow<Playback> = _playback.asStateFlow()
+    /** Null while unknown. */
+    private val _liked = MutableStateFlow<Boolean?>(null)
+    val liked: StateFlow<Boolean?> = _liked.asStateFlow()
+    private val _devices = MutableStateFlow<List<Device>>(emptyList())
+    val devices: StateFlow<List<Device>> = _devices.asStateFlow()
+    private val _queue = MutableStateFlow<List<Track>>(emptyList())
+    val queue: StateFlow<List<Track>> = _queue.asStateFlow()
+    private val _playlists = MutableStateFlow<List<PlaylistItem>?>(null)
+    val playlists: StateFlow<List<PlaylistItem>?> = _playlists.asStateFlow()
+    private val _offline = MutableStateFlow(false)
+    val offline: StateFlow<Boolean> = _offline.asStateFlow()
 
-    private val _isCurrentTrackLiked = MutableStateFlow(false)
-    val isCurrentTrackLiked: StateFlow<Boolean> = _isCurrentTrackLiked.asStateFlow()
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    /** Short, user-facing explanations of things that did not work. */
+    val messages: SharedFlow<String> = _messages.asSharedFlow()
 
-    private val _activeDeviceName = MutableStateFlow("")
-    val activeDeviceName: StateFlow<String> = _activeDeviceName.asStateFlow()
+    /** Polling only runs while a screen is showing. */
+    val visible = MutableStateFlow(false)
 
-    private val _activeDeviceId = MutableStateFlow<String?>(null)
-    val activeDeviceId: StateFlow<String?> = _activeDeviceId.asStateFlow()
-
-    private val _activeDeviceVolume = MutableStateFlow<Int?>(null)
-    val activeDeviceVolume: StateFlow<Int?> = _activeDeviceVolume.asStateFlow()
-
-    private val _nextQueuedTrack = MutableStateFlow<SpotifyTrack?>(null)
-    val nextQueuedTrack: StateFlow<SpotifyTrack?> = _nextQueuedTrack.asStateFlow()
-
-    private val _availableDevices = MutableStateFlow<List<SpotifyDeviceDto>>(emptyList())
-    val availableDevices: StateFlow<List<SpotifyDeviceDto>> = _availableDevices.asStateFlow()
-
-    private val _isLibraryScopeMissing = MutableStateFlow(false)
-    val isLibraryScopeMissing: StateFlow<Boolean> = _isLibraryScopeMissing.asStateFlow()
-
-    private var lastCheckedTrackId: String? = null
+    private val refreshLock = Mutex()
+    /** Bumped by every command so that a poll which started earlier cannot undo its result on screen. */
+    @Volatile private var commandCount = 0
+    private var likedFor: String? = null
+    private var queueFor: String? = null
+    private var fallbackLoaded = false
+    private var volumeJob: Job? = null
+    private var settleJob: Job? = null
+    private val contextNames = mutableMapOf<String, String?>()
 
     init {
         scope.launch {
-            // Restore last played track from storage if idle
-            if (_currentTrack.value == null) {
-                val saved = preferencesRepository.getLastTrack()
-                if (saved != null && _currentTrack.value == null) {
-                    _currentTrack.value = saved
+            combine(visible, connection) { v, c -> v to c }.distinctUntilChanged().collectLatest { (v, c) ->
+                if (c != Connection.CONNECTED) {
+                    if (c != Connection.LOADING) reset()
+                    return@collectLatest
+                }
+                while (v) {
+                    refresh()
+                    delay(pollDelay())
                 }
             }
         }
-        scope.launch {
-            preferencesRepository.spotifyScopesFlow.collect { scopes ->
-                if (scopes.contains("user-library-modify") && scopes.contains("user-library-read")) {
-                    _isLibraryScopeMissing.value = false
-                    lastCheckedTrackId = null
-                }
-            }
-        }
-        scope.launch {
-            startPollingLoop()
-        }
     }
 
-    private suspend fun startPollingLoop() {
-        while (scope.isActive) {
-            val bearerToken = authManager.getValidBearerToken()
-
-            if (bearerToken != null) {
-                refreshPlaybackState(bearerToken)
-            } else {
-                _currentTrack.value = null
-                _isCurrentTrackLiked.value = false
-                _activeDeviceName.value = ""
-                _activeDeviceVolume.value = null
-                _nextQueuedTrack.value = null
-            }
-
-            // Adaptive polling rate: 1.5s if playing, 4s if idle/disconnected
-            val delayMs = if (_currentTrack.value?.isPlaying == true) 1500L else 4000L
-            delay(delayMs)
-        }
+    private fun reset() {
+        _playback.value = Playback()
+        _liked.value = null
+        _devices.value = emptyList()
+        _queue.value = emptyList()
+        _playlists.value = null
+        likedFor = null
+        queueFor = null
+        fallbackLoaded = false
+        contextNames.clear()
     }
 
-    private suspend fun refreshPlaybackState(bearerToken: String) {
+    /** The position is animated locally, so polling only has to catch changes made elsewhere. */
+    private fun pollDelay(): Long {
+        val p = _playback.value
+        val normal = when {
+            p.playing -> 3_000L
+            p.live -> 5_000L
+            else -> 8_000L
+        }
+        val duration = p.track?.durationMs ?: 0
+        val untilEnd = if (p.playing && duration > 0) duration - p.positionAt(SystemClock.elapsedRealtime()) + 400 else normal
+        return maxOf(minOf(normal, untilEnd.coerceAtLeast(700)), api.rateLimitedFor)
+    }
+
+    suspend fun refresh() = refreshLock.withLock {
+        val before = commandCount
         try {
-            val response = spotifyApi.getPlaybackState(bearerToken)
+            val started = SystemClock.elapsedRealtime()
+            val dto = api.player()
+            val now = SystemClock.elapsedRealtime()
+            _offline.value = false
+            if (commandCount != before) return@withLock
+            if (dto?.item == null) showLastPlayed(dto) else show(dto, sampledAt = (started + now) / 2)
+        } catch (e: SpotifyException) {
+            _offline.value = e.problem == Problem.OFFLINE
+            Timber.d("Spotify refresh: ${e.message}")
+        }
+        loadTrackExtras()
+    }
 
-            if (response.isSuccessful && response.body() != null) {
-                val body = response.body()!!
+    private suspend fun show(dto: PlayerDto, sampledAt: Long) {
+        fallbackLoaded = false
+        dto.device?.id?.let { rememberDevice(it) }
+        _playback.value = Playback(
+            track = dto.item!!.toTrack(),
+            playing = dto.isPlaying,
+            progressMs = dto.progressMs,
+            atElapsedMs = sampledAt,
+            shuffle = dto.shuffle,
+            repeat = RepeatMode.entries.firstOrNull { it.api == dto.repeat } ?: RepeatMode.OFF,
+            device = dto.device?.toDevice(),
+            context = dto.context?.let { PlayContext(it.uri, it.type, contextNames[it.uri]) },
+            live = true,
+        )
+    }
 
-                // Sync active playing device info & volume
-                body.device?.let { dev ->
-                    _activeDeviceName.value = dev.name
-                    if (!dev.id.isNullOrBlank()) {
-                        _activeDeviceId.value = dev.id
-                    }
-                    if (dev.volumePercent != null) {
-                        _activeDeviceVolume.value = dev.volumePercent
-                    }
+    private suspend fun showLastPlayed(dto: PlayerDto?) {
+        val device = dto?.device?.toDevice()
+        if (_playback.value.live) _playback.update { it.copy(playing = false, live = false, device = device) }
+        if (fallbackLoaded) return
+        val last = api.lastPlayed()
+        fallbackLoaded = true
+        val track = last?.track ?: return
+        _playback.value = Playback(
+            track = track.toTrack(),
+            device = device,
+            context = last.context?.let { PlayContext(it.uri, it.type, contextNames[it.uri]) },
+        )
+    }
+
+    private suspend fun loadTrackExtras() {
+        val p = _playback.value
+        val track = p.track ?: return
+        resolveContextName(p)
+        if (track.uri != likedFor) {
+            _liked.value = null
+            likedFor = track.uri
+            if (track.id != null) {
+                try {
+                    _liked.value = api.isSaved(track)
+                } catch (e: SpotifyException) {
+                    if (e.problem == Problem.OFFLINE || e.problem == Problem.RATE_LIMITED) likedFor = null
                 }
-
-                // Sync shuffle & repeat states directly from active player
-                body.shuffleState?.let { shuffle ->
-                    _isShuffle.value = shuffle
-                }
-                body.repeatState?.let { rep ->
-                    _repeatMode.value = when (rep.lowercase()) {
-                        "track" -> 2
-                        "context" -> 1
-                        else -> 0
-                    }
-                }
-
-                val item = body.item
-                if (item != null) {
-                    val artUrl = item.album?.images?.firstOrNull()?.url
-                    val artistName = item.artists.joinToString(", ") { it.name }
-                    val year = item.album?.releaseDate?.take(4) ?: ""
-
-                    val (contextName, resolvedContextType) = resolveContext(body.context, item, bearerToken)
-
-                    if (_currentTrack.value?.id != item.id) {
-                        _nextQueuedTrack.value = null
-                    }
-
-                    _currentTrack.value = SpotifyTrack(
-                        id = item.id,
-                        title = item.name,
-                        artist = artistName,
-                        album = item.album?.name ?: "",
-                        albumArtUrl = artUrl,
-                        durationMs = item.durationMs,
-                        progressMs = body.progressMs,
-                        isPlaying = body.isPlaying,
-                        isRecentFallback = false,
-                        playlistContext = contextName,
-                        contextType = resolvedContextType,
-                        releaseYear = year,
-                        timestamp = System.currentTimeMillis()
-                    )
-
-                    // Save as last track for future offline / standby starts
-                    preferencesRepository.saveLastTrack(
-                        trackId = item.id,
-                        title = item.name,
-                        artist = artistName,
-                        album = item.album?.name ?: "",
-                        artUrl = artUrl,
-                        durationMs = item.durationMs
-                    )
-
-                    // Check if track is nearing its end (<= 25s remaining) -> fetch queue for Up-Next banner
-                    val remainingMs = item.durationMs - body.progressMs
-                    if (body.isPlaying && remainingMs in 1L..25000L && _nextQueuedTrack.value == null) {
-                        fetchNextQueuedTrack(bearerToken)
-                    }
-
-                    checkLikedStatus(item.id, bearerToken)
-                } else {
-                    // Device connected/active but no queue, check recently played
-                    fetchRecentlyPlayed(bearerToken)
-                }
-            } else if (response.code() == 204 || response.body() == null) {
-                // Nothing actively playing, check recently played
-                _activeDeviceVolume.value = null
-                _activeDeviceName.value = ""
-                fetchRecentlyPlayed(bearerToken)
             }
-        } catch (e: Exception) {
-            Timber.d("Polling Spotify playback: ${e.message}")
+        }
+        if (p.live && track.uri != queueFor) {
+            queueFor = track.uri
+            loadQueue()
         }
     }
 
-
-    private val playlistNameCache = java.util.concurrent.ConcurrentHashMap<String, String>()
-
-    private suspend fun resolveContext(
-        contextDto: com.mastercompanion.data.spotify.dto.SpotifyContextDto?,
-        item: com.mastercompanion.data.spotify.dto.TrackDto,
-        bearerToken: String
-    ): Pair<String, String> {
-        if (contextDto == null) {
-            return Pair("Liked Songs", "collection")
-        }
-
-        val type = contextDto.type.lowercase().trim()
-        val uri = contextDto.uri.trim()
-
-        return when {
-            type == "album" -> {
-                val albumName = item.album?.name?.ifBlank { "Album" } ?: "Album"
-                Pair(albumName, "album")
-            }
-            type == "artist" -> {
-                val artistName = item.artists.firstOrNull()?.name?.ifBlank { "Artist" } ?: "Artist"
-                Pair(artistName, "artist")
-            }
-            type == "collection" || uri.contains(":collection") || (uri.contains(":user:") && uri.endsWith(":collection")) -> {
-                Pair("Liked Songs", "collection")
-            }
-            type == "show" || type == "episode" -> {
-                val showName = item.album?.name?.ifBlank { "Podcast" } ?: "Podcast"
-                Pair(showName, type)
-            }
-            type == "playlist" || uri.contains(":playlist:") -> {
-                val playlistId = uri.substringAfterLast(":").substringBefore("?")
-                if (playlistId.isNotBlank()) {
-                    val cached = playlistNameCache[playlistId]
-                    if (!cached.isNullOrBlank()) {
-                        Pair(cached, "playlist")
-                    } else {
-                        val fetched = try {
-                            val resp = spotifyApi.getPlaylist(bearerToken, playlistId)
-                            if (resp.isSuccessful && !resp.body()?.name.isNullOrBlank()) {
-                                val name = resp.body()!!.name
-                                playlistNameCache[playlistId] = name
-                                name
-                            } else null
-                        } catch (e: Exception) {
-                            Timber.d("Failed to resolve playlist name for $playlistId: ${e.message}")
-                            null
-                        }
-                        Pair(fetched ?: playlistNameCache[playlistId] ?: "Playlist", "playlist")
-                    }
-                } else {
-                    Pair("Playlist", "playlist")
+    private suspend fun resolveContextName(p: Playback) {
+        val c = p.context ?: return
+        if (c.uri !in contextNames) {
+            contextNames[c.uri] = when (c.type) {
+                "album" -> p.track?.album
+                "show" -> p.track?.artist
+                "collection" -> "Liked Songs"
+                "artist" -> p.track?.artist?.substringBefore(",")
+                "playlist" -> _playlists.value?.firstOrNull { it.uri == c.uri }?.name ?: try {
+                    api.playlistName(c.uri.substringAfterLast(":"))
+                } catch (e: SpotifyException) {
+                    // Spotify hides its own generated playlists from apps. Remember that instead of asking forever.
+                    if (e.problem == Problem.OFFLINE || e.problem == Problem.RATE_LIMITED) return
+                    null
                 }
-            }
-            else -> {
-                val fallback = item.album?.name?.ifBlank { "Liked Songs" } ?: "Liked Songs"
-                Pair(fallback, if (type.isNotBlank()) type else "playlist")
+                else -> null
             }
         }
+        val name = contextNames[c.uri]
+        _playback.update { if (it.context?.uri == c.uri) it.copy(context = c.copy(name = name)) else it }
     }
 
-    private suspend fun fetchRecentlyPlayed(bearerToken: String) {
+    suspend fun loadQueue() {
         try {
-            val recentResp = spotifyApi.getRecentlyPlayed(bearerToken, limit = 1)
-            if (recentResp.isSuccessful && recentResp.body()?.items?.isNotEmpty() == true) {
-                val item = recentResp.body()!!.items.first().track
-                val artUrl = item.album?.images?.firstOrNull()?.url
-                val artistName = item.artists.joinToString(", ") { it.name }
-                val year = item.album?.releaseDate?.take(4) ?: ""
-                val contextName = item.album?.name?.ifBlank { "Liked Songs" } ?: "Liked Songs"
-                val resolvedContextType = if (item.album?.name.isNullOrBlank()) "playlist" else "album"
-
-                val track = SpotifyTrack(
-                    id = item.id,
-                    title = item.name,
-                    artist = artistName,
-                    album = item.album?.name ?: "",
-                    albumArtUrl = artUrl,
-                    durationMs = item.durationMs,
-                    progressMs = 0L,
-                    isPlaying = false,
-                    isRecentFallback = true,
-                    playlistContext = contextName,
-                    contextType = resolvedContextType,
-                    releaseYear = year
-                )
-                _currentTrack.value = track
-                preferencesRepository.saveLastTrack(
-                    trackId = item.id,
-                    title = item.name,
-                    artist = artistName,
-                    album = item.album?.name ?: "",
-                    artUrl = artUrl,
-                    durationMs = item.durationMs
-                )
-            } else {
-                // Try user's saved tracks from library
-                val savedResp = try {
-                    spotifyApi.getUserSavedTracks(bearerToken, limit = 1)
-                } catch (e: Exception) { null }
-
-                if (savedResp != null && savedResp.isSuccessful && savedResp.body()?.items?.isNotEmpty() == true) {
-                    val item = savedResp.body()!!.items.first().track
-                    val artUrl = item.album?.images?.firstOrNull()?.url
-                    val artistName = item.artists.joinToString(", ") { it.name }
-                    val year = item.album?.releaseDate?.take(4) ?: ""
-
-                    val track = SpotifyTrack(
-                        id = item.id,
-                        title = item.name,
-                        artist = artistName,
-                        album = item.album?.name ?: "",
-                        albumArtUrl = artUrl,
-                        durationMs = item.durationMs,
-                        progressMs = 0L,
-                        isPlaying = false,
-                        isRecentFallback = true,
-                        playlistContext = "Liked Songs",
-                        contextType = "collection",
-                        releaseYear = year
-                    )
-                    _currentTrack.value = track
-                    preferencesRepository.saveLastTrack(
-                        trackId = item.id,
-                        title = item.name,
-                        artist = artistName,
-                        album = item.album?.name ?: "",
-                        artUrl = artUrl,
-                        durationMs = item.durationMs
-                    )
-                } else if (_currentTrack.value == null) {
-                    _currentTrack.value = preferencesRepository.getLastTrack()
-                }
-            }
-        } catch (e: Exception) {
-            Timber.d("Error fetching recently played: ${e.message}")
-            if (_currentTrack.value == null) {
-                _currentTrack.value = preferencesRepository.getLastTrack()
-            }
+            _queue.value = api.queue().filter { it.uri.isNotBlank() }.map { it.toTrack() }
+        } catch (e: SpotifyException) {
+            queueFor = null
         }
     }
 
-    private suspend fun resolveTargetDeviceId(bearerToken: String): String? {
-        val curId = _activeDeviceId.value
-        if (!curId.isNullOrBlank()) return curId
-
-        return try {
-            val devResp = spotifyApi.getAvailableDevices(bearerToken)
-            if (devResp.isSuccessful) {
-                val devs = devResp.body()?.devices.orEmpty()
-                _availableDevices.value = devs
-                val active = devs.firstOrNull { it.isActive }?.id
-                val first = devs.firstOrNull()?.id
-                val target = active ?: first
-                if (target != null) {
-                    _activeDeviceId.value = target
-                }
-                target
-            } else null
-        } catch (e: Exception) {
-            Timber.d("Failed to resolve active Spotify device: ${e.message}")
-            null
-        }
-    }
-
-    private suspend fun fetchNextQueuedTrack(bearerToken: String) {
+    suspend fun loadDevices() {
         try {
-            val queueResp = spotifyApi.getQueue(bearerToken)
-            if (queueResp.isSuccessful && queueResp.body() != null) {
-                val nextItem = queueResp.body()!!.queue.firstOrNull()
-                if (nextItem != null && nextItem.id.isNotBlank() && nextItem.id != _currentTrack.value?.id) {
-                    _nextQueuedTrack.value = SpotifyTrack(
-                        id = nextItem.id,
-                        title = nextItem.name,
-                        artist = nextItem.artists.joinToString(", ") { it.name },
-                        album = nextItem.album?.name ?: "",
-                        albumArtUrl = nextItem.album?.images?.firstOrNull()?.url,
-                        durationMs = nextItem.durationMs,
-                        progressMs = 0L,
-                        isPlaying = false
-                    )
-                    Timber.d("Fetched upcoming next track: ${nextItem.name}")
-                }
-            }
-        } catch (e: Exception) {
-            Timber.d("Error fetching Spotify queue: ${e.message}")
+            _devices.value = api.devices().filter { !it.isRestricted && it.id != null }.map { it.toDevice() }
+        } catch (e: SpotifyException) {
+            _messages.tryEmit(e.message!!)
         }
     }
 
-    suspend fun togglePlayPause(): Result<Unit> {
-        val current = _currentTrack.value ?: return Result.success(Unit)
-        val bearerToken = authManager.getValidBearerToken()
-        if (bearerToken == null) {
-            // Local state toggle if not logged in
-            _currentTrack.value = current.copy(isPlaying = !current.isPlaying)
-            return Result.success(Unit)
+    suspend fun loadPlaylists() {
+        if (!auth.hasScope(SpotifyAuth.SCOPE_PLAYLISTS)) {
+            _playlists.value = emptyList()
+            _messages.tryEmit("Reconnect Spotify in Settings to see your playlists.")
+            return
         }
-
-        val deviceId = resolveTargetDeviceId(bearerToken)
-
-        return try {
-            val resp = if (current.isPlaying) {
-                spotifyApi.pause(bearerToken, deviceId = deviceId)
-            } else {
-                // If it's a fallback or paused track with 0 progress, specify track URI to play!
-                if (current.isRecentFallback || current.progressMs <= 0L) {
-                    val playBody = com.mastercompanion.data.spotify.dto.SpotifyPlayBody(
-                        uris = listOf("spotify:track:${current.id}")
-                    )
-                    var r = spotifyApi.play(bearerToken, deviceId = deviceId, body = playBody)
-                    if (!r.isSuccessful) {
-                        // Fallback: try play without body
-                        r = spotifyApi.play(bearerToken, deviceId = deviceId)
-                    }
-                    r
-                } else {
-                    var r = spotifyApi.play(bearerToken, deviceId = deviceId)
-                    if (!r.isSuccessful && (r.code() == 404 || r.code() == 400)) {
-                        val playBody = com.mastercompanion.data.spotify.dto.SpotifyPlayBody(
-                            uris = listOf("spotify:track:${current.id}"),
-                            positionMs = current.progressMs
-                        )
-                        r = spotifyApi.play(bearerToken, deviceId = deviceId, body = playBody)
-                    }
-                    r
-                }
-            }
-            if (resp.isSuccessful) {
-                _currentTrack.value = current.copy(isPlaying = !current.isPlaying)
-                Result.success(Unit)
-            } else {
-                Timber.w("Spotify playback error: code ${resp.code()}")
-                Result.failure(RuntimeException("Spotify playback error ${resp.code()}"))
-            }
-        } catch (e: Exception) {
-            Timber.e(e, "Exception in togglePlayPause")
-            Result.failure(e)
-        }
-    }
-
-    suspend fun skipNext(): Result<Unit> {
-        val bearerToken = authManager.getValidBearerToken() ?: return Result.success(Unit)
-        val deviceId = resolveTargetDeviceId(bearerToken)
-        return try {
-            val resp = spotifyApi.next(bearerToken, deviceId = deviceId)
-            if (resp.isSuccessful) Result.success(Unit) else Result.failure(RuntimeException("Skip next failed"))
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
-    suspend fun skipPrevious(): Result<Unit> {
-        val bearerToken = authManager.getValidBearerToken() ?: return Result.success(Unit)
-        val deviceId = resolveTargetDeviceId(bearerToken)
-        return try {
-            val resp = spotifyApi.previous(bearerToken, deviceId = deviceId)
-            if (resp.isSuccessful) Result.success(Unit) else Result.failure(RuntimeException("Skip previous failed"))
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
-    suspend fun seekTo(positionMs: Long): Result<Unit> {
-        _currentTrack.value = _currentTrack.value?.copy(progressMs = positionMs)
-        val bearerToken = authManager.getValidBearerToken() ?: return Result.success(Unit)
-        val deviceId = resolveTargetDeviceId(bearerToken)
-        return try {
-            val resp = spotifyApi.seek(bearerToken, positionMs, deviceId = deviceId)
-            if (resp.isSuccessful) Result.success(Unit) else Result.failure(RuntimeException("Seek failed"))
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
-    private suspend fun checkLikedStatus(trackId: String, bearerToken: String) {
-        if (trackId.isBlank()) return
-        if (trackId == lastCheckedTrackId) return
         try {
-            val trackUri = "spotify:track:$trackId"
-            var isLiked = false
-            var checkSuccessful = false
-
-            // 1. Try modern /v1/me/library/contains
-            val libResp = try {
-                spotifyApi.checkLibraryContains(bearerToken, trackUri)
-            } catch (e: Exception) { null }
-
-            if (libResp != null && libResp.isSuccessful) {
-                isLiked = libResp.body()?.firstOrNull() ?: false
-                checkSuccessful = true
-                _isLibraryScopeMissing.value = false
-            } else {
-                // 2. Fallback to /v1/me/tracks/contains
-                val tracksResp = try {
-                    spotifyApi.checkUserSavedTracks(bearerToken, trackId)
-                } catch (e: Exception) { null }
-
-                if (tracksResp != null && tracksResp.isSuccessful) {
-                    isLiked = tracksResp.body()?.firstOrNull() ?: false
-                    checkSuccessful = true
-                    _isLibraryScopeMissing.value = false
-                } else if (libResp?.code() == 403 && tracksResp?.code() == 403) {
-                    _isLibraryScopeMissing.value = true
-                }
+            _playlists.value = api.playlists().filter { it.uri.isNotBlank() }.map {
+                PlaylistItem(it.uri, it.name.ifBlank { "Untitled playlist" }, it.owner?.displayName.orEmpty(), it.images?.firstOrNull()?.url)
             }
-
-            if (checkSuccessful) {
-                lastCheckedTrackId = trackId
-                _isCurrentTrackLiked.value = isLiked
-            }
-        } catch (e: Exception) {
-            Timber.d("Error checking liked status: ${e.message}")
+        } catch (e: SpotifyException) {
+            if (_playlists.value == null) _playlists.value = emptyList()
+            _messages.tryEmit(e.message!!)
         }
     }
 
-    private val _isShuffle = MutableStateFlow(false)
-    val isShuffle: StateFlow<Boolean> = _isShuffle.asStateFlow()
+    // ---- Commands -------------------------------------------------------------------------------
 
-    private val _repeatMode = MutableStateFlow(0) // 0 = off, 1 = context, 2 = track
-    val repeatMode: StateFlow<Int> = _repeatMode.asStateFlow()
+    suspend fun togglePlay(): Result<Unit> = if (_playback.value.playing) pause() else resume()
+
+    suspend fun pause(): Result<Unit> = command(
+        { p -> p.copy(playing = false, progressMs = p.positionAt(SystemClock.elapsedRealtime())) },
+    ) { api.pause(it) }
+
+    suspend fun resume(): Result<Unit> {
+        val p = _playback.value
+        // With a live session a bare "play" resumes exactly where it stopped. Without one Spotify has
+        // nothing to resume, so say what to play, inside its playlist or album so the music continues.
+        val body = p.track?.takeIf { !p.live && it.uri.isNotBlank() }?.let { startBody(it, p.context) }
+        return command({ it.copy(playing = true, atElapsedMs = SystemClock.elapsedRealtime()) }) { device ->
+            try {
+                api.play(device, body)
+            } catch (e: SpotifyException) {
+                if (body?.contextUri == null || e.status !in listOf(400, 403, 404) || e.problem == Problem.NO_DEVICE) throw e
+                api.play(device, PlayBody(uris = listOf(p.track!!.uri)))
+            }
+        }
+    }
+
+    suspend fun next(): Result<Unit> = command({ p ->
+        val up = _queue.value.firstOrNull() ?: return@command p
+        p.copy(track = up, progressMs = 0, atElapsedMs = SystemClock.elapsedRealtime(), playing = true)
+    }) { api.next(it) }
+
+    /** Like every music player: restarts the song first, goes back only near its beginning. */
+    suspend fun previous(): Result<Unit> {
+        if (_playback.value.positionAt(SystemClock.elapsedRealtime()) > 4_000) return seek(0)
+        return command({ it }) { device ->
+            try {
+                api.previous(device)
+            } catch (e: SpotifyException) {
+                if (e.problem != Problem.NOT_ALLOWED) throw e
+                api.seek(0, device) // First song of a playlist.
+            }
+        }
+    }
+
+    suspend fun seek(ms: Long): Result<Unit> = command(
+        { it.copy(progressMs = ms.coerceAtLeast(0), atElapsedMs = SystemClock.elapsedRealtime()) },
+    ) { api.seek(ms.coerceAtLeast(0), it) }
 
     suspend fun toggleShuffle(): Result<Unit> {
-        val next = !_isShuffle.value
-        _isShuffle.value = next
-        val bearerToken = authManager.getValidBearerToken() ?: return Result.success(Unit)
-        val deviceId = resolveTargetDeviceId(bearerToken)
-        return try {
-            val resp = spotifyApi.setShuffle(bearerToken, next, deviceId = deviceId)
-            if (resp.isSuccessful) {
-                Timber.i("Successfully toggled Spotify shuffle to $next")
-                Result.success(Unit)
-            } else {
-                Timber.w("Spotify shuffle returned ${resp.code()}")
-                if (resp.code() == 403) {
-                    _isShuffle.value = !next // Revert on restriction
-                }
-                Result.failure(RuntimeException("Shuffle error ${resp.code()}"))
-            }
-        } catch (e: Exception) {
-            _isShuffle.value = !next
-            Result.failure(e)
+        val on = !_playback.value.shuffle
+        queueFor = null
+        return command({ it.copy(shuffle = on) }) { api.shuffle(on, it) }
+    }
+
+    suspend fun cycleRepeat(): Result<Unit> {
+        val mode = _playback.value.repeat.next()
+        return command({ it.copy(repeat = mode) }) { api.repeat(mode, it) }
+    }
+
+    /** Updates the screen at once and sends only the last value of a drag or a run of key presses. */
+    fun setVolume(percent: Int) {
+        val v = percent.coerceIn(0, 100)
+        val device = _playback.value.device ?: return
+        if (!device.supportsVolume) {
+            _messages.tryEmit("${device.name} doesn't allow changing its volume from here.")
+            return
+        }
+        commandCount++
+        _playback.update { it.copy(device = device.copy(volume = v)) }
+        volumeJob?.cancel()
+        volumeJob = scope.launch {
+            delay(150)
+            command({ it }) { api.volume(v, it) }
         }
     }
 
-    suspend fun toggleRepeat(): Result<Unit> {
-        val currentMode = _repeatMode.value
-        val nextMode = (currentMode + 1) % 3
-        _repeatMode.value = nextMode
-        val stateStr = when (nextMode) {
-            1 -> "context"
-            2 -> "track"
-            else -> "off"
-        }
-        val bearerToken = authManager.getValidBearerToken() ?: return Result.success(Unit)
-        val deviceId = resolveTargetDeviceId(bearerToken)
-        return try {
-            val resp = spotifyApi.setRepeat(bearerToken, stateStr, deviceId = deviceId)
-            if (resp.isSuccessful) {
-                Timber.i("Successfully toggled Spotify repeat to $stateStr")
-                Result.success(Unit)
-            } else {
-                Timber.w("Spotify repeat returned ${resp.code()}")
-                if (resp.code() == 403) {
-                    _repeatMode.value = currentMode // Revert on restriction
-                }
-                Result.failure(RuntimeException("Repeat error ${resp.code()}"))
-            }
-        } catch (e: Exception) {
-            _repeatMode.value = currentMode
-            Result.failure(e)
-        }
+    /** False when there is no Spotify device whose volume could change. */
+    fun stepVolume(delta: Int): Boolean {
+        val current = _playback.value.device?.takeIf { it.supportsVolume }?.volume ?: return false
+        setVolume(current + delta)
+        return true
     }
 
     suspend fun toggleLike(): Result<Unit> {
-        val track = _currentTrack.value ?: return Result.success(Unit)
-        val trackId = track.id.takeIf { it.isNotBlank() } ?: return Result.success(Unit)
-        val currentlyLiked = _isCurrentTrackLiked.value
-        val newLiked = !currentlyLiked
+        val track = _playback.value.track?.takeIf { it.id != null }
+            ?: return Result.failure<Unit>(IllegalStateException("Local files can't be saved.")).also { report(it) }
+        val was = _liked.value
+        val now = was != true
+        _liked.value = now
+        return runCatchingSpotify { api.setSaved(track, now) }.onFailure { _liked.value = was }.also { report(it) }
+    }
 
-        val bearerToken = authManager.getValidBearerToken()
-        if (bearerToken == null) {
-            return Result.failure(IllegalStateException("Not logged in to Spotify"))
-        }
+    suspend fun transferTo(deviceId: String): Result<Unit> {
+        val play = _playback.value.playing
+        commandCount++
+        return runCatchingSpotify { api.transfer(deviceId, play) }.onSuccess {
+            rememberDevice(deviceId)
+            _devices.update { list -> list.map { it.copy(active = it.id == deviceId) } }
+            settle(900)
+        }.also { report(it) }
+    }
 
-        // Optimistic instant UI update
-        _isCurrentTrackLiked.value = newLiked
+    suspend fun playPlaylist(uri: String): Result<Unit> = start { api.play(it, PlayBody(contextUri = uri)) }
 
-        return try {
-            val trackUri = "spotify:track:$trackId"
-            var success = false
-            var bothForbidden = false
-
-            if (newLiked) {
-                // 1. Try modern PUT /v1/me/library
-                val r1 = try {
-                    spotifyApi.saveToLibrary(bearerToken, trackUri)
-                } catch (e: Exception) { null }
-
-                if (r1 != null && r1.isSuccessful) {
-                    success = true
-                } else {
-                    // 2. Fallback to PUT /v1/me/tracks
-                    val r2 = try {
-                        spotifyApi.saveTrack(bearerToken, trackId)
-                    } catch (e: Exception) { null }
-
-                    if (r2 != null && r2.isSuccessful) {
-                        success = true
-                    } else if (r1?.code() == 403 && r2?.code() == 403) {
-                        bothForbidden = true
-                    }
-                }
-            } else {
-                // 1. Try modern DELETE /v1/me/library
-                val r1 = try {
-                    spotifyApi.removeFromLibrary(bearerToken, trackUri)
-                } catch (e: Exception) { null }
-
-                if (r1 != null && r1.isSuccessful) {
-                    success = true
-                } else {
-                    // 2. Fallback to DELETE /v1/me/tracks
-                    val r2 = try {
-                        spotifyApi.removeTrack(bearerToken, trackId)
-                    } catch (e: Exception) { null }
-
-                    if (r2 != null && r2.isSuccessful) {
-                        success = true
-                    } else if (r1?.code() == 403 && r2?.code() == 403) {
-                        bothForbidden = true
-                    }
-                }
-            }
-
-            if (success) {
-                Timber.i("Successfully toggled like for $trackId to $newLiked")
-                lastCheckedTrackId = trackId
-                _isCurrentTrackLiked.value = newLiked
-                _isLibraryScopeMissing.value = false
-                Result.success(Unit)
-            } else {
-                // Revert optimistic update
-                _isCurrentTrackLiked.value = currentlyLiked
-                if (bothForbidden) {
-                    Timber.w("Spotify like 403 on both endpoints: missing scope")
-                    _isLibraryScopeMissing.value = true
-                }
-                Result.failure(RuntimeException("Failed to update liked status"))
-            }
-        } catch (e: Exception) {
-            Timber.e(e, "Exception toggling like: ${e.message}")
-            _isCurrentTrackLiked.value = currentlyLiked
-            Result.failure(e)
+    suspend fun playLikedSongs(): Result<Unit> = start { device ->
+        try {
+            api.play(device, PlayBody(contextUri = "spotify:user:${api.userId()}:collection"))
+        } catch (e: SpotifyException) {
+            if (e.status !in listOf(400, 403, 404) || e.problem == Problem.NO_DEVICE) throw e
+            api.play(device, PlayBody(uris = api.savedTracks().map { it.toTrack().uri }.filter { it.startsWith("spotify:track:") }))
         }
     }
 
-
-    suspend fun setVolume(volumePercent: Int): Result<Unit> {
-        val clamped = volumePercent.coerceIn(0, 100)
-        _activeDeviceVolume.value = clamped // Immediate optimistic local update
-        val bearerToken = authManager.getValidBearerToken() ?: return Result.success(Unit)
-        return try {
-            val resp = spotifyApi.setVolume(bearerToken, clamped)
-            if (resp.isSuccessful) {
-                Timber.d("Spotify volume set to $clamped% on ${_activeDeviceName.value}")
-                Result.success(Unit)
-            } else {
-                Timber.w("Spotify setVolume returned ${resp.code()}")
-                Result.failure(RuntimeException("Spotify set volume error ${resp.code()}"))
+    /** Jumps to a song in the queue without losing what comes after it. */
+    suspend fun playFromQueue(track: Track): Result<Unit> {
+        val rest = _queue.value.dropWhile { it.uri != track.uri }.map { it.uri }.ifEmpty { listOf(track.uri) }
+        val context = _playback.value.context
+        return start { device ->
+            try {
+                api.play(device, startBody(track, context))
+            } catch (e: SpotifyException) {
+                // Songs queued by hand are not part of the playlist.
+                if (e.status !in listOf(400, 403, 404) || e.problem == Problem.NO_DEVICE) throw e
+                api.play(device, PlayBody(uris = rest))
             }
-        } catch (e: Exception) {
-            Timber.e(e, "Exception setting Spotify volume: ${e.message}")
-            Result.failure(e)
         }
     }
 
-    suspend fun adjustVolume(deltaPercent: Int): Result<Unit> {
-        val current = _activeDeviceVolume.value ?: 50
-        return setVolume(current + deltaPercent)
+    private fun startBody(track: Track, context: PlayContext?): PlayBody = when (context?.type) {
+        "playlist", "album", "show", "collection" -> PlayBody(contextUri = context.uri, offset = OffsetDto(track.uri))
+        else -> PlayBody(uris = listOf(track.uri))
     }
 
-    suspend fun fetchAvailableDevices(): List<SpotifyDeviceDto> {
-        val bearerToken = authManager.getValidBearerToken() ?: return emptyList()
-        return try {
-            val devResp = spotifyApi.getAvailableDevices(bearerToken)
-            if (devResp.isSuccessful) {
-                val devs = devResp.body()?.devices.orEmpty()
-                _availableDevices.value = devs
-                devs.firstOrNull { it.isActive }?.let { activeDev ->
-                    _activeDeviceId.value = activeDev.id
-                    _activeDeviceName.value = activeDev.name
-                }
-                devs
-            } else {
-                emptyList()
-            }
-        } catch (e: Exception) {
-            Timber.e("Failed to fetch Spotify devices: ${e.message}")
-            emptyList()
+    private suspend fun start(call: suspend (String?) -> Unit): Result<Unit> = command({ it }, call)
+
+    /** Shows the expected result at once, sends the command, and rolls back if Spotify refuses. */
+    private suspend fun command(expect: (Playback) -> Playback, call: suspend (String?) -> Unit): Result<Unit> {
+        commandCount++
+        val before = _playback.value
+        _playback.update(expect)
+        val result = runCatchingSpotify { onSomeDevice(before.device?.takeIf { before.live }?.id, call) }
+        commandCount++
+        if (result.isFailure) {
+            _playback.value = before
+            report(result)
+        }
+        settle(500)
+        return result
+    }
+
+    /** If no device is active, wakes up the one used last (or the only one there is) and tries again. */
+    private suspend fun onSomeDevice(activeId: String?, call: suspend (String?) -> Unit) {
+        try {
+            call(activeId)
+        } catch (e: SpotifyException) {
+            if (e.problem != Problem.NO_DEVICE && e.status != 404) throw e
+            val found = api.devices().filter { !it.isRestricted && it.id != null }
+            val last = prefs.current().spotifyDeviceId
+            val target = found.firstOrNull { it.isActive } ?: found.firstOrNull { it.id == last } ?: found.firstOrNull()
+                ?: throw SpotifyException(Problem.NO_DEVICE, "Spotify isn't open on any device. Start it on one, then try again.", 404)
+            call(target.id)
         }
     }
 
-    suspend fun transferPlaybackToDevice(deviceId: String, play: Boolean = true): Boolean {
-        val bearerToken = authManager.getValidBearerToken() ?: return false
-        return try {
-            val body = SpotifyTransferBody(deviceIds = listOf(deviceId), play = play)
-            val resp = spotifyApi.transferPlayback(bearerToken, body)
-            if (resp.isSuccessful) {
-                _activeDeviceId.value = deviceId
-                val targetDev = _availableDevices.value.find { it.id == deviceId }
-                if (targetDev != null) {
-                    _activeDeviceName.value = targetDev.name
-                }
-                _availableDevices.value = _availableDevices.value.map { dev: SpotifyDeviceDto ->
-                    dev.copy(isActive = dev.id == deviceId)
-                }
-                Timber.i("Successfully transferred Spotify playback to device $deviceId")
-                delay(600L)
-                refreshPlaybackState(bearerToken)
-                true
-            } else {
-                Timber.e("Failed to transfer Spotify playback: code=${resp.code()}")
-                false
-            }
-        } catch (e: Exception) {
-            Timber.e("Exception transferring Spotify playback: ${e.message}")
-            false
+    /** Spotify needs a moment before /me/player reflects a command. */
+    private fun settle(afterMs: Long) {
+        settleJob?.cancel()
+        settleJob = scope.launch {
+            delay(afterMs)
+            refresh()
         }
+    }
+
+    private suspend fun rememberDevice(id: String) {
+        if (prefs.current().spotifyDeviceId != id) prefs.setSpotifyDeviceId(id)
+    }
+
+    private fun report(result: Result<Unit>) {
+        result.exceptionOrNull()?.message?.let { _messages.tryEmit(it) }
+    }
+
+    private suspend fun runCatchingSpotify(block: suspend () -> Unit): Result<Unit> = try {
+        block()
+        Result.success(Unit)
+    } catch (e: SpotifyException) {
+        Result.failure(e)
     }
 }
-

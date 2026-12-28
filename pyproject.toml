@@ -1,9 +1,9 @@
 [project]
 name = "master-companion"
-version = "1.0.4"
-description = "Smart Desk Standby Dashboard & PC Bridge"
+version = "2.0.0"
+description = "PC-side scripts for the Master Companion dock app"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.8"
 
 [tool.ruff]
 line-length = 100
@@ -27,7 +27,7 @@ excluded_folders = [
 ]
 
 [tool.skylos.rules]
-# In CLI tools (audio_streamer.py and release automation), print() is intentional terminal output
+# In CLI tools (wake_relay.py and release automation), print() is intentional terminal output
 suppress = ["SKY-L009"]
 
 [tool.skylos.gate]

@@ -117,8 +117,10 @@ def main() -> None:
         sys.exit(1)
 
     repo = "Reapzmedia/master-companion"
-    tag = sys.argv[1] if len(sys.argv) > 1 else "v1.0.4"
-    name = sys.argv[2] if len(sys.argv) > 2 else f"Master Companion {tag} - Landscape Standby Perfection & Autonomous OTA"
+    if len(sys.argv) < 2:
+        sys.exit("Usage: publish_release.py v2.0.0 [title]")
+    tag = sys.argv[1]
+    name = sys.argv[2] if len(sys.argv) > 2 else f"Master Companion {tag}"
 
     notes_file = os.path.join(os.path.dirname(__file__), "..", "..", "RELEASE_NOTES.md")
     body = "Release " + tag
