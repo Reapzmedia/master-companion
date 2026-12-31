@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.mastercompanion.di.AppJson
 import com.mastercompanion.di.AppScope
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.security.SecureRandom
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.serialization.encodeToString
 
 private val Context.dataStore by preferencesDataStore(
     name = "master_companion_prefs", // Same file as 1.x, so the Spotify login survives the update.
@@ -50,6 +52,10 @@ data class Settings(
     val dialPlayer: Boolean = false,
     val dialCase: Int = 0,
     val dialNight: Boolean = false,
+    /** Off: nothing runs unless the app is on screen. */
+    val runInBackground: Boolean = true,
+    /** Whether a restart of the phone starts the service. Means nothing without [runInBackground]. */
+    val startWithPhone: Boolean = true,
 
     val chargeLimitEnabled: Boolean = false,
     val chargeStop: Int = 80,
@@ -68,6 +74,8 @@ data class Settings(
     val autoCheckUpdates: Boolean = true,
     val spotifyClientId: String = "",
     val spotifyDeviceId: String = "",
+    /** Follow Spotify on this phone through Android. Also needs notification access. */
+    val phoneSongs: Boolean = false,
 ) {
     val hasPc get() = pcMac.isNotBlank()
 
@@ -116,6 +124,8 @@ class Prefs @Inject constructor(
         dialPlayer = p[DIAL] ?: false,
         dialCase = p[DIAL_CASE] ?: 0,
         dialNight = p[DIAL_NIGHT] ?: false,
+        runInBackground = p[BACKGROUND] ?: true,
+        startWithPhone = p[BOOT] ?: true,
         chargeLimitEnabled = p[LIMIT] ?: false,
         chargeStop = (p[STOP] ?: 80).coerceIn(50, 100),
         chargeResume = (p[RESUME] ?: 75).coerceIn(40, 98),
@@ -131,6 +141,7 @@ class Prefs @Inject constructor(
         autoCheckUpdates = p[UPDATES] ?: true,
         spotifyClientId = p[CLIENT_ID].orEmpty(),
         spotifyDeviceId = p[DEVICE_ID].orEmpty(),
+        phoneSongs = p[PHONE_SONGS] ?: false,
     )
 
     suspend fun setUse24Hour(v: Boolean) = put(H24, v)
@@ -146,10 +157,13 @@ class Prefs @Inject constructor(
     suspend fun setDialCase(v: Int) = put(DIAL_CASE, v)
     suspend fun setDialNight(v: Boolean) = put(DIAL_NIGHT, v)
     suspend fun setLaunchOnCharge(v: Boolean) = put(LAUNCH, v)
+    suspend fun setRunInBackground(v: Boolean) = put(BACKGROUND, v)
+    suspend fun setStartWithPhone(v: Boolean) = put(BOOT, v)
     suspend fun setChargeLimitEnabled(v: Boolean) = put(LIMIT, v)
     suspend fun setBridgeEnabled(v: Boolean) = put(BRIDGE, v)
     suspend fun setAutoCheckUpdates(v: Boolean) = put(UPDATES, v)
     suspend fun setSpotifyClientId(v: String) = put(CLIENT_ID, v.trim())
+    suspend fun setPhoneSongs(v: Boolean) = put(PHONE_SONGS, v)
     suspend fun setSpotifyDeviceId(v: String) = put(DEVICE_ID, v)
 
     /** Resume is always kept at least 2% under stop, otherwise the charger would flap. */
@@ -211,6 +225,19 @@ class Prefs @Inject constructor(
         it.substringBefore("=") to until
     }.toMap()
 
+    /** Songs whose lyrics should come from one source, because the automatic match was wrong. */
+    suspend fun lyricsSource(song: String): String? = decodeSources(store.data.first()[LYRICS_SOURCES])[song]
+
+    /** Null goes back to the automatic choice. Remembers the last 200 songs. */
+    suspend fun setLyricsSource(song: String, source: String?) = edit {
+        val others = decodeSources(it[LYRICS_SOURCES]) - song
+        val all = if (source == null) others else others + (song to source)
+        it[LYRICS_SOURCES] = AppJson.encodeToString(all.entries.toList().takeLast(200).associate { (k, v) -> k to v })
+    }
+
+    private fun decodeSources(text: String?): Map<String, String> =
+        text?.let { runCatching { AppJson.decodeFromString<Map<String, String>>(it) }.getOrNull() }.orEmpty()
+
     /** Survives process death: the browser hands the login back to a possibly fresh process. */
     suspend fun savePendingLogin(verifier: String, state: String) = edit {
         it[VERIFIER] = verifier
@@ -250,10 +277,13 @@ class Prefs @Inject constructor(
         private val MUSIC_VIEW = intPreferencesKey("music_layout")
         private val LYRICS_STYLE = intPreferencesKey("lyrics_style")
         private val LYRICS_SIZE = intPreferencesKey("lyrics_size")
+        private val LYRICS_SOURCES = stringPreferencesKey("lyrics_sources")
         private val LAUNCH = booleanPreferencesKey("auto_launch_on_charging")
         private val DIAL = booleanPreferencesKey("dial_player")
         private val DIAL_CASE = intPreferencesKey("dial_case")
         private val DIAL_NIGHT = booleanPreferencesKey("dial_night")
+        private val BACKGROUND = booleanPreferencesKey("run_in_background")
+        private val BOOT = booleanPreferencesKey("start_with_phone")
         private val LIMIT = booleanPreferencesKey("charge_limit_enabled")
         private val STOP = intPreferencesKey("charge_stop_threshold")
         private val RESUME = intPreferencesKey("charge_resume_threshold")
@@ -274,6 +304,7 @@ class Prefs @Inject constructor(
         private val BLOCKED = longPreferencesKey("spotify_blocked_until")
         private val BLOCKED_ID = stringPreferencesKey("spotify_blocked_client")
         private val DEVICE_ID = stringPreferencesKey("spotify_device_id")
+        private val PHONE_SONGS = booleanPreferencesKey("phone_songs")
         private val ACCESS = stringPreferencesKey("spotify_access_token")
         private val REFRESH = stringPreferencesKey("spotify_refresh_token")
         private val EXPIRES = longPreferencesKey("spotify_expires_at")

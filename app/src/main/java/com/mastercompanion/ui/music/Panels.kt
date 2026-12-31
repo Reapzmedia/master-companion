@@ -46,6 +46,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.mastercompanion.data.lyrics.LyricsSource
+import com.mastercompanion.data.lyrics.LyricsState
 import com.mastercompanion.ui.AppActions
 import com.mastercompanion.ui.AppState
 import com.mastercompanion.ui.common.ChoiceRow
@@ -61,7 +63,7 @@ import com.mastercompanion.ui.theme.palette
 import com.mastercompanion.ui.theme.rounded
 
 @Composable
-internal fun MusicPanels(panel: MusicPanel, state: AppState, actions: AppActions, wide: Boolean, close: () -> Unit) {
+internal fun MusicPanels(panel: MusicPanel, state: AppState, actions: AppActions, wide: Boolean, open: (MusicPanel) -> Unit, close: () -> Unit) {
     SidePanel(panel == MusicPanel.QUEUE, "Up next", wide, close) {
         if (state.queue.isEmpty()) Message("The queue is empty", "Songs that play next show up here.")
         LazyColumn(contentPadding = ListPadding) {
@@ -111,6 +113,12 @@ internal fun MusicPanels(panel: MusicPanel, state: AppState, actions: AppActions
                 }
             }
             if (state.settings.musicView == LYRICS) {
+                item {
+                    val source = state.lyricsSource ?: (state.lyrics as? LyricsState.Found)?.source
+                    SettingRow("Lyrics source", detail = if (source != null) "This song uses ${source.label}" else if (state.lyrics == LyricsState.Loading) "Looking" else "Nothing found for this song", onClick = { open(MusicPanel.LYRICS_SOURCE) }) {
+                        Text("Change", style = Type.strong, color = palette.accent)
+                    }
+                }
                 item { Text("Lyrics layout", Modifier.padding(start = 12.dp, top = 20.dp, bottom = 4.dp), style = Type.heading) }
                 itemsIndexed(LyricsStyleNames) { i, name ->
                     ChoiceRow(name, i == state.settings.lyricsStyle, { actions.setLyricsStyle(i); close() }, LyricsStyleHints[i])
@@ -126,6 +134,28 @@ internal fun MusicPanels(panel: MusicPanel, state: AppState, actions: AppActions
             }
         }
     }
+    SidePanel(panel == MusicPanel.LYRICS_SOURCE, "Lyrics source", wide, close) { LyricsSources(state, actions) }
+}
+
+/** For when the words are missing or belong to another song. Stays open, so the result can be judged. */
+@Composable
+private fun LyricsSources(state: AppState, actions: AppActions) = LazyColumn(contentPadding = ListPadding) {
+    val picked = state.lyricsSource
+    item {
+        val found = state.lyrics as? LyricsState.Found
+        ChoiceRow("Best match", picked == null, { actions.setLyricsSource(null) }, if (picked == null && found != null) "Now from ${found.source.label}" else "Looks in all of them")
+    }
+    items(LyricsSource.entries) { s -> ChoiceRow(s.label, picked == s, { actions.setLyricsSource(s) }, if (picked == s) pickedHint(state.lyrics) else s.about) }
+    item { Text("The app remembers your choice for this song.", Modifier.padding(12.dp), style = Type.small, color = palette.dim) }
+}
+
+/** What came of picking this source, so nobody has to close the panel to find out. */
+private fun pickedHint(lyrics: LyricsState) = when (lyrics) {
+    LyricsState.Loading -> "Looking"
+    is LyricsState.Found -> if (lyrics.lyrics.synced) "Found, in time with the music" else "Found, words only"
+    is LyricsState.None -> "Doesn't have this song"
+    LyricsState.Instrumental -> "Says it's instrumental"
+    LyricsState.Offline -> "Can't be reached right now"
 }
 
 private val LyricsStyleHints = listOf("Player and lyrics next to each other", "Full screen, scrolls with the song", "One big line at a time", "Fills each line as it is sung", "Every line as a poster")

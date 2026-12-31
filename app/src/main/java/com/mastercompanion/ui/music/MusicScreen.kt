@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import com.mastercompanion.data.spotify.Connection
 import com.mastercompanion.data.spotify.Playback
 import com.mastercompanion.data.spotify.RepeatMode
+import com.mastercompanion.data.spotify.SongSource
 import com.mastercompanion.ui.AppActions
 import com.mastercompanion.ui.AppState
 import com.mastercompanion.ui.common.BarHeight
@@ -101,7 +102,7 @@ private const val ARTWORK = 4
 
 val SpotifyGreen = Color(0xFF1ED760)
 
-enum class MusicPanel { NONE, QUEUE, DEVICES, LIBRARY, VIEWS }
+enum class MusicPanel { NONE, QUEUE, DEVICES, LIBRARY, VIEWS, LYRICS_SOURCE }
 
 @Composable
 fun MusicScreen(
@@ -164,7 +165,7 @@ fun MusicScreen(
             }
         }
         VolumeBar(state)
-        MusicPanels(panel, state, actions, wide) { panel = MusicPanel.NONE }
+        MusicPanels(panel, state, actions, wide, ::open) { panel = MusicPanel.NONE }
     }
 }
 
@@ -268,8 +269,10 @@ private fun TopLine(v: MusicContext) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             val c = p.context
-            if (v.state.spotifyPausedUntil > 0) Text("Paused by Spotify until ${clockTime(v.state.spotifyPausedUntil, v.state.settings.use24Hour)}", style = Type.small, color = palette.bad)
-            else if (v.state.offline) Text("Offline, waiting for a connection", style = Type.small, color = palette.bad)
+            // Not worth a warning while the song comes from a player nearby.
+            val cutOff = v.state.songSource == SongSource.SPOTIFY
+            if (cutOff && v.state.spotifyPausedUntil > 0) Text("Paused by Spotify until ${clockTime(v.state.spotifyPausedUntil, v.state.settings.use24Hour)}", style = Type.small, color = palette.bad)
+            else if (cutOff && v.state.offline) Text("Offline, waiting for a connection", style = Type.small, color = palette.bad)
             else if (!p.live) Text("Last played", style = Type.small, color = palette.dim)
             else if (c != null) {
                 Text(c.label, style = Type.small, color = palette.dim)
@@ -285,7 +288,7 @@ private fun TopLine(v: MusicContext) {
 private fun Titles(v: MusicContext, size: Int) {
     val track = v.state.playback.track ?: return
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Drift(track.title to track.artist, Modifier.weight(1f)) { (title, artist) ->
+        Drift(track.title to track.artist, Modifier.weight(1f), key = { it.first }) { (title, artist) ->
             Column(Modifier.fillMaxWidth()) {
                 Text(title, style = Type.title.copy(fontSize = size.sp, lineHeight = (size * 1.15f).sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(artist, style = Type.heading, color = palette.dim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
@@ -378,8 +381,12 @@ internal fun MiniPlayer(v: MusicContext, modifier: Modifier) {
             IconButton(Icons.Rounded.ViewCarousel, "Change view", { v.open(MusicPanel.VIEWS) }, Modifier.fades())
         }
         Spacer(Modifier.height(12.dp))
-        Text(track.title, style = Type.heading, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(track.artist, color = palette.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Drift(track.title to track.artist, key = { it.first }) { (title, artist) ->
+            Column(Modifier.fillMaxWidth()) {
+                Text(title, style = Type.heading, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(artist, color = palette.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
         Spacer(Modifier.weight(1f))
         Column(Modifier.settles(56.dp)) { SeekBar(v) }
         Transport(v, compact = true)
@@ -393,7 +400,7 @@ internal fun SongStrip(v: MusicContext, wide: Boolean, modifier: Modifier = Modi
     val track = p.track ?: return
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         if (cover) Art(track.thumbUrl ?: track.artUrl, Modifier.size(56.dp), 10.dp)
-        Drift(track.title to track.artist, Modifier.weight(1f)) { (title, artist) ->
+        Drift(track.title to track.artist, Modifier.weight(1f), key = { it.first }) { (title, artist) ->
             Column(Modifier.fillMaxWidth()) {
                 Text(title, style = Type.heading, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(artist, color = palette.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)

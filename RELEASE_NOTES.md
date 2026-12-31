@@ -1,27 +1,18 @@
-# Master Companion 2.0.1
-
-Rebuilt from the ground up.
+# Master Companion 2.1.0
 
 ### New
-- Six themes, nine clock styles and five lyrics layouts.
-- The menu and buttons fade away on the clock and music pages.
-- Waking the PC works from any network, through a phone, Raspberry Pi or NAS at home.
-- New views for music: Vinyl, Lyrics, Clock and Artwork.
-- Settings > Music shows what Spotify is limiting, when it's back, and how often the app has asked.
+- Dial player: turns the clock and music pages into an old music player. Circle the brushed dial with a finger for the volume and press its middle for lyrics. Turn it on under Settings > Clock and screen.
+- Two more places to look for lyrics. Pick another source when the words are wrong.
+- The song can come straight from your PC or from Spotify on the phone, so Spotify's limits can't stop it. See the README to set it up.
+- Settings > Background: choose whether the app runs in the background and starts with the phone.
+- The app's notification has two buttons: turn off background, and close for now.
 
-### Fixed
-- One request refused by Spotify no longer stops the song, artwork and lyrics for hours. Only the refused part waits.
-- Songs changed on another device show up within about 4 seconds, also when skipping quickly.
-- Battery current was misread on phones that report milliamps, and missing values were made up. Values the phone doesn't report are now left out.
-- Setting a charge limit could freeze the battery reading.
-- Spotify no longer signs out by itself, crashes when resuming, or breaks on podcasts and local files.
-- The macro pad bridge had a shared default token. Each phone now makes its own.
+### Better
+- Less work in the background. The battery is read every 5 minutes instead of every 15 seconds, unless the charge limit needs it.
+- Closing the app switches charging back on first if the charge limit had paused it.
 
-### Removed
-- Audio from the PC.
-- Firebase.
-
-### After updating
+### Coming from 1.x
+- Version 2 is a rebuild. Audio from the PC was removed.
 - Connect Spotify again under Settings > Music.
 - Pair the phones again under Settings > Wake PC.
 - Copy the new token from Settings > Macro pad into `companion_bridge.ahk`.

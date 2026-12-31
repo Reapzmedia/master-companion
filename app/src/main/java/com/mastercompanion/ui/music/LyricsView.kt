@@ -2,6 +2,8 @@ package com.mastercompanion.ui.music
 
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -35,8 +37,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -62,9 +66,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mastercompanion.data.lyrics.Lyrics
+import com.mastercompanion.data.lyrics.LyricsSource
 import com.mastercompanion.data.lyrics.LyricsState
 import com.mastercompanion.data.spotify.Playback
 import com.mastercompanion.ui.common.BarHeight
+import com.mastercompanion.ui.common.Button
 import com.mastercompanion.ui.common.FitText
 import com.mastercompanion.ui.common.LocalPageActive
 import com.mastercompanion.ui.common.Message
@@ -109,18 +115,46 @@ internal fun LyricsView(v: MusicContext, wide: Boolean) {
     }
 }
 
+/** True for lyrics that are fading out. They must not follow the new song on their way. */
+private val LocalLeaving = compositionLocalOf { false }
+
+/** One song's lyrics melt into the next. Only layers fade, nothing is laid out again. */
+@OptIn(ExperimentalAnimationApi::class)
 @Composable
-private fun LyricsBody(v: MusicContext, modifier: Modifier) = Box(modifier, contentAlignment = Alignment.Center) {
-    when (val state = v.state.lyrics) {
-        LyricsState.Loading -> Loading()
-        LyricsState.None -> Message("No lyrics for this song", "Lyrics come from lrclib.net, where anyone can add them.")
+private fun LyricsBody(v: MusicContext, modifier: Modifier) = AnimatedContent(
+    v.state.lyrics, modifier,
+    transitionSpec = { fadeIn(tween(420, delayMillis = 120)) togetherWith fadeOut(tween(260)) using null },
+    contentAlignment = Alignment.Center, label = "lyrics",
+) { state ->
+    CompositionLocalProvider(LocalLeaving provides (transition.targetState == EnterExitState.PostExit)) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LyricsContent(v, state) }
+    }
+}
+
+/** Most songs are found at once. A spinner that only flashes up would be the one thing that isn't smooth. */
+@Composable
+private fun PatientLoading() {
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(700); shown = true }
+    if (shown) Loading()
+}
+
+@Composable
+private fun LyricsContent(v: MusicContext, state: LyricsState) {
+    when (state) {
+        LyricsState.Loading -> PatientLoading()
+        is LyricsState.None -> Message(noLyrics(v.state.lyricsSource), whyNoLyrics(v.state.lyricsSource, state)) {
+            Button("Change source", { v.open(MusicPanel.LYRICS_SOURCE) })
+        }
         LyricsState.Instrumental -> Message("Instrumental", "This one has no words.")
-        LyricsState.Offline -> Message("Couldn't load lyrics", "They load by themselves once lrclib.net can be reached.")
+        LyricsState.Offline -> Message("Couldn't load lyrics", "They load by themselves once ${v.state.lyricsSource?.label ?: "a lyrics source"} can be reached.") {
+            if (v.state.lyricsSource != null) Button("Change source", { v.open(MusicPanel.LYRICS_SOURCE) })
+        }
         is LyricsState.Found -> {
             val lyrics = state.lyrics
             val style = v.state.settings.lyricsStyle
             // Without timestamps nobody knows which line is being sung, so those are always a plain list.
-            if (!lyrics.synced || style <= FLOW) Lines(v, lyrics, centered = style != SIDE)
+            if (!lyrics.synced || style <= FLOW) Lines(v, lyrics, state.source, centered = style != SIDE)
             else {
                 val current = rememberLine(v, lyrics)
                 when (style) {
@@ -133,11 +167,23 @@ private fun LyricsBody(v: MusicContext, modifier: Modifier) = Box(modifier, cont
     }
 }
 
+private fun noLyrics(picked: LyricsSource?) = if (picked == null) "No lyrics for this song" else "No lyrics on ${picked.label}"
+
+private fun whyNoLyrics(picked: LyricsSource?, state: LyricsState.None) = when {
+    picked != null -> "Another source may have this song."
+    state.unreachable.isNotEmpty() -> "${state.unreachable.joinToString(" and ") { it.label }} couldn't be reached. The app tries again in a few minutes."
+    else -> "None of the lyrics sources has it. Anyone can add words at lrclib.net."
+}
+
 /** The line being sung. Lines change a touch early, which feels on time. */
 @Composable
 private fun rememberLine(v: MusicContext, lyrics: Lyrics): State<Int> {
     val position = rememberPosition(v.state.playback)
-    return remember(lyrics, position) { derivedStateOf { lyrics.lineAt(position.value + 150 + v.state.lyricsOffset) } }
+    val leaving by rememberUpdatedState(LocalLeaving.current)
+    return remember(lyrics, position) {
+        var last = -1
+        derivedStateOf { if (leaving) last else lyrics.lineAt(position.value + 150 + v.state.lyricsOffset).also { last = it } }
+    }
 }
 
 @Composable
@@ -150,7 +196,7 @@ private fun Lyrics.words(i: Int) = lines.getOrNull(i)?.text?.ifEmpty { "♪" }.o
 
 /** A scrolling list that follows the song. Tap a line to jump there. */
 @Composable
-private fun Lines(v: MusicContext, lyrics: Lyrics, centered: Boolean) = BoxWithConstraints(Modifier.fillMaxSize()) {
+private fun Lines(v: MusicContext, lyrics: Lyrics, source: LyricsSource, centered: Boolean) = BoxWithConstraints(Modifier.fillMaxSize()) {
     val playback = v.state.playback
     val current by rememberLine(v, lyrics)
     val list = rememberLazyListState()
@@ -189,6 +235,9 @@ private fun Lines(v: MusicContext, lyrics: Lyrics, centered: Boolean) = BoxWithC
                     .padding(vertical = if (lyrics.synced) 8.dp else 3.dp),
                 style = style, color = color, textAlign = if (centered) TextAlign.Center else TextAlign.Start,
             )
+        }
+        item {
+            Text("Lyrics from ${source.label}", Modifier.fillMaxWidth().padding(top = 28.dp), style = Type.small, color = palette.dim, textAlign = if (centered) TextAlign.Center else TextAlign.Start)
         }
     }
 }
@@ -259,7 +308,9 @@ private fun Karaoke(v: MusicContext, lyrics: Lyrics, current: State<Int>) {
 private fun rememberSmoothPosition(playback: Playback): State<Long> {
     val position = remember { mutableLongStateOf(0) }
     val active = LocalPageActive.current
-    LaunchedEffect(playback, active) {
+    val leaving = LocalLeaving.current
+    LaunchedEffect(playback, active, leaving) {
+        if (leaving) return@LaunchedEffect
         position.longValue = playback.positionAt(SystemClock.elapsedRealtime())
         while (playback.playing && active) withFrameNanos { position.longValue = playback.positionAt(SystemClock.elapsedRealtime()) }
     }

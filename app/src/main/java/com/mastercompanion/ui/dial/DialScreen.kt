@@ -34,6 +34,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -144,22 +145,26 @@ fun DialScreen(
         onDispose { if (readsLyrics) actions.showLyrics(false) }
     }
 
+    // The dial keeps the first version of these functions it gets, so they may only read live state.
+    val shown by rememberUpdatedState(items)
     fun turn(degrees: Float) {
-        if (items != null) {
+        val list = shown
+        if (list != null) {
             rest += degrees
             val steps = (rest / STEP).toInt()
-            if (steps != 0) { rest -= steps * STEP; row = (row + steps).coerceIn(0, (items.size - 1).coerceAtLeast(0)) }
+            if (steps != 0) { rest -= steps * STEP; row = (row + steps).coerceIn(0, (list.size - 1).coerceAtLeast(0)) }
             return
         }
-        val from = level ?: playback.device?.volume?.toFloat() ?: return
+        val from = level ?: state.playback.device?.volume?.toFloat() ?: return
         val to = (from + degrees / 7.5f).coerceIn(0f, 100f) // Fifteen degrees are two percent.
         level = to
         if (to.roundToInt() != from.roundToInt()) actions.setVolume(to.roundToInt())
     }
     fun centre() {
+        val list = shown
         when {
-            items != null -> items.getOrNull(row)?.pick?.invoke() ?: run { view = DialView.SONG }
-            !connected -> actions.connectSpotify()
+            list != null -> { val item = list.getOrNull(row); if (item != null) item.pick() else view = DialView.SONG }
+            state.connection != Connection.CONNECTED -> actions.connectSpotify()
             else -> view = if (view == DialView.LYRICS) DialView.SONG else DialView.LYRICS
         }
     }

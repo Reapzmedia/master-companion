@@ -17,7 +17,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /**
@@ -45,17 +47,20 @@ class BatteryMonitor @Inject constructor(
     private val _history = MutableStateFlow<List<BatterySample>>(emptyList())
     val history: StateFlow<List<BatterySample>> = _history.asStateFlow()
 
-    /** True while a screen is visible: sample fast. In the background only the charge limit cares. */
-    val fast = MutableStateFlow(false)
+    /** True while a screen is visible: read often. */
+    val visible = MutableStateFlow(false)
+    /** How often the service needs a reading while nobody looks. Null when it doesn't run: then nothing is read. */
+    val backgroundEvery = MutableStateFlow<Long?>(null)
 
     init {
         scope.launch {
-            while (isActive) {
-                refresh()
-                delay(if (fast.value) 2_000 else 15_000)
+            combine(visible, backgroundEvery) { v, b -> if (v) 2_000L else b }.distinctUntilChanged().collectLatest { every ->
+                while (every != null) {
+                    refresh()
+                    delay(every)
+                }
             }
         }
-        scope.launch { fast.collect { if (it) refresh() } }
     }
 
     @Synchronized

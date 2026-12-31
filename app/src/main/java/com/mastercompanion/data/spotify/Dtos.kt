@@ -83,7 +83,7 @@ data class PlayerDto(
 )
 
 @Serializable data class DevicesDto(val devices: List<DeviceDto> = emptyList())
-@Serializable data class QueueDto(val queue: List<ItemDto> = emptyList())
+@Serializable data class QueueDto(@SerialName("currently_playing") val current: ItemDto? = null, val queue: List<ItemDto> = emptyList())
 @Serializable data class HistoryItemDto(val track: ItemDto? = null, val context: ContextDto? = null)
 @Serializable data class HistoryDto(val items: List<HistoryItemDto> = emptyList())
 @Serializable data class SavedDto(val items: List<HistoryItemDto> = emptyList())

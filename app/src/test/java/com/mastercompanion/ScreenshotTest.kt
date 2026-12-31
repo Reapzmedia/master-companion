@@ -25,6 +25,7 @@ import com.mastercompanion.data.battery.PowerState
 import com.mastercompanion.data.calendar.CalendarEvent
 import com.mastercompanion.data.lyrics.LyricLine
 import com.mastercompanion.data.lyrics.Lyrics
+import com.mastercompanion.data.lyrics.LyricsSource
 import com.mastercompanion.data.lyrics.LyricsState
 import com.mastercompanion.data.pc.WakeState
 import com.mastercompanion.data.spotify.Connection
@@ -34,6 +35,7 @@ import com.mastercompanion.data.spotify.Part
 import com.mastercompanion.data.spotify.Playback
 import com.mastercompanion.data.spotify.PlaylistItem
 import com.mastercompanion.data.spotify.RepeatMode
+import com.mastercompanion.data.spotify.SongSource
 import com.mastercompanion.data.spotify.SpotifyUsage
 import com.mastercompanion.data.spotify.Track
 import com.mastercompanion.server.Page
@@ -98,7 +100,7 @@ class ScreenshotTest {
         queue = listOf(track(2, "Teardrop", "Massive Attack"), track(3, "Roads", "Portishead"), track(4, "A Really Long Song Title That Will Not Fit on One Line", "Several Artists, Another One, And More"), track(5, "Xtal", "Aphex Twin"), track(6, "Avril 14th", "Aphex Twin"))
         devices = listOf(Device("d", "Workstation", "Computer", true, 64, true), Device("e", "Living room", "Speaker", false, 30, true), Device("f", "P20 lite", "Smartphone", false, 30, true))
         playlists = listOf(PlaylistItem("a", "Late night coding", "Sam", "p1"), PlaylistItem("b", "Focus", "Sam", "p2"), PlaylistItem("c", "Sunday morning", "", "p3"))
-        lyrics = LyricsState.Found(Lyrics((0..30).map { LyricLine(it * 8_000L, listOf("The street lights hum a quiet song", "I count the windows one by one", "", "And nobody is keeping time", "We leave before the night is done")[it % 5]) }, true))
+        lyrics = LyricsState.Found(Lyrics((0..30).map { LyricLine(it * 8_000L, listOf("The street lights hum a quiet song", "I count the windows one by one", "", "And nobody is keeping time", "We leave before the night is done")[it % 5]) }, true), LyricsSource.LRCLIB)
         pcUp = false
         bridgeRunning = true
         hubOnline = true
@@ -166,6 +168,11 @@ class ScreenshotTest {
     @Test fun lyricsKaraoke() = lyrics(3)
     @Test fun lyricsPoster() = lyrics(4)
     @Test fun lyricsPanel() = shot("lyrics_panel", StartAt(Page.MUSIC, time, panel = MusicPanel.VIEWS)) { settings = settings.copy(musicView = 2) }
+    @Test fun lyricsSources() = shot("lyrics_sources", StartAt(Page.MUSIC, time, panel = MusicPanel.LYRICS_SOURCE)) { settings = settings.copy(musicView = 2); lyricsSource = LyricsSource.LYRICS_OVH }
+    @Test fun lyricsNone() = shot("lyrics_none", StartAt(Page.MUSIC, time)) { settings = settings.copy(musicView = 2); lyrics = LyricsState.None(setOf(LyricsSource.LYRICS_OVH)) }
+    @Test fun lyricsPlain() = shot("lyrics_plain", StartAt(Page.MUSIC, time)) {
+        settings = settings.copy(musicView = 2); lyrics = LyricsState.Found(Lyrics(listOf("First line", "Second line", "", "Last line").map { LyricLine(0, it) }, false), LyricsSource.LYRICS_OVH)
+    }
     @Test fun playerQuiet() = shot("music_0_quiet", StartAt(Page.MUSIC, time, quiet = true))
     @Test fun artworkQuiet() = shot("music_4_quiet", StartAt(Page.MUSIC, time, quiet = true)) { settings = settings.copy(musicView = 4) }
     @Test fun paused() = shot("music_paused", StartAt(Page.MUSIC, time)) { playback = Playback(); spotifyPausedUntil = System.currentTimeMillis() + 36_000_000 }
@@ -187,11 +194,21 @@ class ScreenshotTest {
 
     @Test fun power() = shot("power", StartAt(Page.POWER, time))
     @Test fun powerNoRoot() = shot("power_noroot", StartAt(Page.POWER, time)) { limiter = LimiterState.NEEDS_ROOT; battery = battery.copy(amps = null) }
+    @Config(qualifiers = "w1000dp-h900dp-land-hdpi") @Test fun settingsBackground() = shot("settings_background", StartAt(Page.SETTINGS, time, section = Section.BACKGROUND)) { settings = settings.copy(wakeRole = WakeRole.HUB) }
+    @Config(qualifiers = "w1000dp-h900dp-land-hdpi") @Test fun settingsBackgroundOff() = shot("settings_background_off", StartAt(Page.SETTINGS, time, section = Section.BACKGROUND)) {
+        settings = settings.copy(wakeRole = WakeRole.HUB, runInBackground = false); limiter = LimiterState.HOLDING; notificationsAllowed = false
+    }
+    @Test fun settingsBackgroundP20() = shot("settings_background_p20", StartAt(Page.SETTINGS, time, section = Section.BACKGROUND)) { settings = settings.copy(startWithPhone = false) }
+    @Test fun settingsDockBackgroundOff() = shot("settings_dock_background_off", StartAt(Page.SETTINGS, time, section = Section.DOCK)) { settings = settings.copy(runInBackground = false) }
     @Test fun settingsDisplay() = shot("settings_display", StartAt(Page.SETTINGS, time, section = Section.DISPLAY))
     @Test fun settingsPc() = shot("settings_pc", StartAt(Page.SETTINGS, time, section = Section.PC))
     @Test fun settingsMusicLimited() = shot("settings_music_limited", StartAt(Page.SETTINGS, time, section = Section.MUSIC)) {
         spotifyLimits = mapOf(Part.LIKES to System.currentTimeMillis() + 36_000_000); spotifyUsage = SpotifyUsage(System.currentTimeMillis(), 214)
     }
+    @Config(qualifiers = "w1000dp-h900dp-land-hdpi") @Test fun settingsMusicFromPc() = shot("settings_music_pc", StartAt(Page.SETTINGS, time, section = Section.MUSIC)) {
+        spotifyLimits = mapOf(Part.PLAYER to System.currentTimeMillis() + 36_000_000); spotifyUsage = SpotifyUsage(System.currentTimeMillis(), 31); songSource = SongSource.PC
+    }
+    @Config(qualifiers = "w1000dp-h900dp-land-hdpi") @Test fun settingsMusicPhone() = shot("settings_music_phone", StartAt(Page.SETTINGS, time, section = Section.MUSIC)) { settings = settings.copy(phoneSongs = true) }
     @Test fun settingsPad() = shot("settings_pad", StartAt(Page.SETTINGS, time, section = Section.PAD))
     @Test fun settingsLight() = shot("settings_light", StartAt(Page.SETTINGS, time, section = Section.ABOUT)) { settings = settings.copy(theme = "daylight") }
 

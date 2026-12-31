@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings as SystemSettings
+import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mastercompanion.data.Prefs
@@ -20,6 +21,7 @@ import com.mastercompanion.data.battery.RootShell
 import com.mastercompanion.data.battery.RootState
 import com.mastercompanion.data.calendar.CalendarRepository
 import com.mastercompanion.data.lyrics.LyricsRepository
+import com.mastercompanion.data.lyrics.LyricsSource
 import com.mastercompanion.data.lyrics.LyricsState
 import com.mastercompanion.data.pc.Pairing
 import com.mastercompanion.data.pc.PcRepository
@@ -34,6 +36,8 @@ import com.mastercompanion.data.update.UpdateRepository
 import com.mastercompanion.server.Bridge
 import com.mastercompanion.server.Commands
 import com.mastercompanion.server.Page
+import com.mastercompanion.service.CompanionService
+import com.mastercompanion.service.PhoneSongs
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -68,6 +72,7 @@ class AppViewModel @Inject constructor(
     private val updates: UpdateRepository,
     private val root: RootShell,
     private val commands: Commands,
+    private val phoneSongs: PhoneSongs,
     bridge: Bridge,
 ) : ViewModel(), AppActions {
     val state = AppState()
@@ -86,6 +91,8 @@ class AppViewModel @Inject constructor(
     private val calendarAllowed = MutableStateFlow(false)
     private val dialLyrics = MutableStateFlow(false)
     private var scanJob: Job? = null
+    /** Goes up when another lyrics source is picked. */
+    private val lyricsPicks = MutableStateFlow(0)
 
     init {
         prefs.settings.filterNotNull().into { state.settings = it; ready.value = true }
@@ -102,28 +109,42 @@ class AppViewModel @Inject constructor(
         spotify.pausedUntil.into { state.spotifyPausedUntil = it }
         spotify.limits.into { state.spotifyLimits = it }
         spotify.usage.into { state.spotifyUsage = it }
+        spotify.songSource.into { state.songSource = it }
         pc.wake.into { state.wake = it; if (it is WakeState.Failed) notices.tryEmit(it.reason) }
         pc.pcUp.into { state.pcUp = it }
         pc.hubOnline.into { state.hubOnline = it }
         bridge.running.into { state.bridgeRunning = it }
         updates.state.into { state.update = it }
         viewModelScope.launch {
-            combine(calendarAllowed, prefs.settings.filterNotNull().map { it.showCalendar }.distinctUntilChanged()) { a, s -> a && s }
-                .collectLatest { if (it) calendar.nextEvent().collect { e -> state.event = e } else state.event = null }
+            // Not behind a hidden screen: it reads the calendar every minute.
+            val wanted = combine(calendarAllowed, prefs.settings.filterNotNull().map { it.showCalendar }.distinctUntilChanged()) { a, s -> a && s }
+            combine(wanted, spotify.visible, ::Pair).collectLatest { (on, visible) ->
+                if (!on) state.event = null else if (visible) calendar.nextEvent().collect { e -> state.event = e }
+            }
         }
         viewModelScope.launch {
             // Fetched only while the lyrics are on screen.
+            var shownFor: Pair<String, LyricsSource?>? = null
             combine(
-                spotify.playback.map { it.track }.distinctUntilChanged(),
-                combine(prefs.settings.filterNotNull(), dialLyrics) { s, dial -> if (s.dialPlayer) dial else s.musicView == 2 }.distinctUntilChanged(), ::Pair,
-            ).collectLatest { (track, showing) ->
+                // The PC names a song before Spotify adds its ID, cover and exact length. Only the ID opens another source.
+                spotify.playback.map { it.track }.distinctUntilChanged { a, b -> a?.title == b?.title && a?.artist == b?.artist && a?.id == b?.id },
+                combine(prefs.settings.filterNotNull(), dialLyrics, spotify.visible) { s, dial, visible -> visible && if (s.dialPlayer) dial else s.musicView == 2 }.distinctUntilChanged(),
+                lyricsPicks, ::Triple,
+            ).collectLatest { (track, showing, _) ->
                 if (!showing || track == null) return@collectLatest
-                state.lyrics = LyricsState.Loading
-                state.lyricsOffset = 0
+                val song = LyricsRepository.songKey(track)
+                // At once, so the old words don't jump to the new song's position first.
+                if (shownFor?.first != song) state.lyrics = LyricsState.Loading
+                val source = prefs.lyricsSource(song)?.let { name -> LyricsSource.entries.firstOrNull { it.name == name } }
+                state.lyricsSource = source
+                if (shownFor?.first != song) state.lyricsOffset = 0
+                if (shownFor != song to source) state.lyrics = LyricsState.Loading
+                shownFor = song to source
                 while (true) {
-                    state.lyrics = if (track.isEpisode) LyricsState.None else lyrics.find(track.title, track.artist, track.album, track.durationMs)
-                    if (state.lyrics != LyricsState.Offline) break
-                    delay(20_000)
+                    if (track.isEpisode) state.lyrics = LyricsState.None() else lyrics.lookup(track, source).collect { state.lyrics = it }
+                    val now = state.lyrics
+                    // A source that is down may come back, but it isn't worth asking often.
+                    if (now == LyricsState.Offline) delay(20_000) else if (now is LyricsState.None && now.unreachable.isNotEmpty()) delay(300_000) else break
                 }
             }
         }
@@ -137,11 +158,14 @@ class AppViewModel @Inject constructor(
     fun onVisible(visible: Boolean) {
         spotify.visible.value = visible
         pc.visible.value = visible
-        monitor.fast.value = visible
+        monitor.visible.value = visible
         if (!visible) return
+        phoneSongs.recheck()
+        state.phoneSongsAllowed = phoneSongs.isAllowed()
         calendarAllowed.value = calendar.hasPermission()
         state.calendarAllowed = calendarAllowed.value
         state.batteryExempt = context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
+        state.notificationsAllowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
         state.canOpenOnDock = Build.VERSION.SDK_INT < 29 || SystemSettings.canDrawOverlays(context) || root.state.value == RootState.GRANTED
         act { state.address = withContext(Dispatchers.IO) { localNetworks().firstOrNull()?.address?.hostAddress } }
     }
@@ -180,7 +204,17 @@ class AppViewModel @Inject constructor(
     override fun setLyricsStyle(index: Int) = act { prefs.setLyricsStyle(index) }
     override fun setLyricsSize(size: Int) = act { prefs.setLyricsSize(size) }
     override fun nudgeLyrics(ms: Int) { state.lyricsOffset += ms }
+    override fun setLyricsSource(source: LyricsSource?) = act {
+        val track = state.playback.track ?: return@act
+        prefs.setLyricsSource(LyricsRepository.songKey(track), source?.name)
+        lyricsPicks.value++
+    }
     override fun setSpotifyClientId(id: String) = act { prefs.setSpotifyClientId(id) }
+    override fun setPhoneSongs(on: Boolean) {
+        act { prefs.setPhoneSongs(on) }
+        if (on && !phoneSongs.isAllowed()) allowPhoneSongs()
+    }
+    override fun allowPhoneSongs() = open(Intent(SystemSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
     override fun openSpotify() {
         val intent = context.packageManager.getLaunchIntentForPackage("com.spotify.music")
             ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com"))
@@ -248,6 +282,10 @@ class AppViewModel @Inject constructor(
         if (!granted) notices.tryEmit("Allow calendar access in Android's settings to see your events.")
     }
     override fun setLaunchOnCharge(on: Boolean) = act { prefs.setLaunchOnCharge(on) }
+    override fun setRunInBackground(on: Boolean) = act { prefs.setRunInBackground(on) }
+    override fun setStartWithPhone(on: Boolean) = act { prefs.setStartWithPhone(on) }
+    override fun closeApp() { context.startService(CompanionService.intent(context, CompanionService.ACTION_CLOSE)) }
+    override fun openNotificationSettings() = open(Intent(SystemSettings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(SystemSettings.EXTRA_APP_PACKAGE, context.packageName))
     override fun allowOpeningOnDock() = open(Intent(SystemSettings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
     override fun setChargeLimit(on: Boolean) = act { prefs.setChargeLimitEnabled(on) }
     override fun setChargeThresholds(stop: Int, resume: Int) = act { prefs.setChargeThresholds(stop, resume) }
