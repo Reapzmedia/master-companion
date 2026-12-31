@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings as SystemSettings
+import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mastercompanion.data.Prefs
@@ -35,6 +36,7 @@ import com.mastercompanion.data.update.UpdateRepository
 import com.mastercompanion.server.Bridge
 import com.mastercompanion.server.Commands
 import com.mastercompanion.server.Page
+import com.mastercompanion.service.CompanionService
 import com.mastercompanion.service.PhoneSongs
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -113,8 +115,11 @@ class AppViewModel @Inject constructor(
         bridge.running.into { state.bridgeRunning = it }
         updates.state.into { state.update = it }
         viewModelScope.launch {
-            combine(calendarAllowed, prefs.settings.filterNotNull().map { it.showCalendar }.distinctUntilChanged()) { a, s -> a && s }
-                .collectLatest { if (it) calendar.nextEvent().collect { e -> state.event = e } else state.event = null }
+            // Not behind a hidden screen: it reads the calendar every minute.
+            val wanted = combine(calendarAllowed, prefs.settings.filterNotNull().map { it.showCalendar }.distinctUntilChanged()) { a, s -> a && s }
+            combine(wanted, spotify.visible, ::Pair).collectLatest { (on, visible) ->
+                if (!on) state.event = null else if (visible) calendar.nextEvent().collect { e -> state.event = e }
+            }
         }
         viewModelScope.launch {
             // Fetched only while the lyrics are on screen.
@@ -122,7 +127,8 @@ class AppViewModel @Inject constructor(
             combine(
                 // The PC names a song before Spotify adds its ID, cover and exact length. Only the ID opens another source.
                 spotify.playback.map { it.track }.distinctUntilChanged { a, b -> a?.title == b?.title && a?.artist == b?.artist && a?.id == b?.id },
-                prefs.settings.filterNotNull().map { it.musicView == 2 }.distinctUntilChanged(), lyricsPicks, ::Triple,
+                combine(prefs.settings.filterNotNull().map { it.musicView == 2 }, spotify.visible) { lyrics, visible -> lyrics && visible }.distinctUntilChanged(),
+                lyricsPicks, ::Triple,
             ).collectLatest { (track, showing, _) ->
                 if (!showing || track == null) return@collectLatest
                 val song = LyricsRepository.songKey(track)
@@ -151,13 +157,14 @@ class AppViewModel @Inject constructor(
     fun onVisible(visible: Boolean) {
         spotify.visible.value = visible
         pc.visible.value = visible
-        monitor.fast.value = visible
+        monitor.visible.value = visible
         if (!visible) return
         phoneSongs.recheck()
         state.phoneSongsAllowed = phoneSongs.isAllowed()
         calendarAllowed.value = calendar.hasPermission()
         state.calendarAllowed = calendarAllowed.value
         state.batteryExempt = context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
+        state.notificationsAllowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
         state.canOpenOnDock = Build.VERSION.SDK_INT < 29 || SystemSettings.canDrawOverlays(context) || root.state.value == RootState.GRANTED
         act { state.address = withContext(Dispatchers.IO) { localNetworks().firstOrNull()?.address?.hostAddress } }
     }
@@ -270,6 +277,10 @@ class AppViewModel @Inject constructor(
         if (!granted) notices.tryEmit("Allow calendar access in Android's settings to see your events.")
     }
     override fun setLaunchOnCharge(on: Boolean) = act { prefs.setLaunchOnCharge(on) }
+    override fun setRunInBackground(on: Boolean) = act { prefs.setRunInBackground(on) }
+    override fun setStartWithPhone(on: Boolean) = act { prefs.setStartWithPhone(on) }
+    override fun closeApp() { context.startService(CompanionService.intent(context, CompanionService.ACTION_CLOSE)) }
+    override fun openNotificationSettings() = open(Intent(SystemSettings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(SystemSettings.EXTRA_APP_PACKAGE, context.packageName))
     override fun allowOpeningOnDock() = open(Intent(SystemSettings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
     override fun setChargeLimit(on: Boolean) = act { prefs.setChargeLimitEnabled(on) }
     override fun setChargeThresholds(stop: Int, resume: Int) = act { prefs.setChargeThresholds(stop, resume) }

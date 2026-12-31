@@ -24,6 +24,7 @@ $ErrorActionPreference = 'Stop'
 
 $LookEvery = 1       # Seconds between looks at the player. This stays on the PC and costs next to nothing.
 $RepeatEvery = 15    # Seconds after which the phone hears the same again. It takes 40 of silence as "PC is off".
+$UnseenEvery = 60    # The same while the app isn't on the phone's screen. Nobody misses anything then.
 $GiveUpWait = 30     # Longest pause between attempts while the phone can't be reached.
 $LargestCover = 45000 # Bytes. The phone refuses messages over 64 KB, and Base64 adds a third.
 
@@ -173,8 +174,8 @@ function Get-Refusal($ErrorRecord) {
 }
 
 # True when the phone has to hear about it now: another song, play or pause, a jump, or it's simply time.
-function Test-News($Old, $New, [double]$SecondsSince) {
-    if ($null -eq $Old -or $SecondsSince -ge $RepeatEvery) { return $true }
+function Test-News($Old, $New, [double]$SecondsSince, [bool]$Watched = $true) {
+    if ($null -eq $Old -or $SecondsSince -ge $(if ($Watched) { $RepeatEvery } else { $UnseenEvery })) { return $true }
     foreach ($key in 'closed', 'title', 'artist', 'album', 'playing', 'shuffle', 'repeat', 'durationMs') { if ($Old[$key] -ne $New[$key]) { return $true } }
     if ($New['closed']) { return $false }
     $expected = $Old['positionMs'] + $(if ($Old['playing']) { $SecondsSince * 1000 } else { 0 })
@@ -182,7 +183,7 @@ function Test-News($Old, $New, [double]$SecondsSince) {
 }
 
 function Start-Loop($Config, [switch]$Once) {
-    $last = $null; $clock = [Diagnostics.Stopwatch]::StartNew(); $wait = $LookEvery; $state = ''; $coverFor = ''
+    $last = $null; $clock = [Diagnostics.Stopwatch]::StartNew(); $wait = $LookEvery; $state = ''; $coverFor = ''; $watched = $true
     while ($true) {
         $say = $state
         try { $song = Get-Song } catch {
@@ -195,9 +196,10 @@ function Start-Loop($Config, [switch]$Once) {
         try {
             # A closed Spotify is said once. After that the phone may as well sleep.
             $quiet = $song['closed'] -and $null -ne $last -and $last['closed']
-            if (-not $quiet -and (Test-News $last $song $clock.Elapsed.TotalSeconds)) {
+            if (-not $quiet -and (Test-News $last $song $clock.Elapsed.TotalSeconds $watched)) {
                 $answer = Send-ToPhone $Config '/now-playing' $song
                 $last = $song; $clock.Restart(); $wait = $LookEvery
+                $watched = $answer.PSObject.Properties['watched'] -eq $null -or $answer.watched
                 $say = if ($song['closed']) { 'Spotify is closed on this PC' } else { "$($song.artist) - $($song.title)" }
                 $id = "$($song['artist'])|$($song['title'])"
                 if ($answer.cover -and $coverFor -ne $id) {

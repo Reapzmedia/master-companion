@@ -29,14 +29,17 @@ import kotlinx.coroutines.launch
 
 /**
  * Empty on purpose. Android only shows an app the players of other apps if it has a notification listener
- * that the user allowed. The app never looks at a notification.
+ * that the user allowed. Being allowed is enough, so it disconnects at once: the app never gets a
+ * notification, and Android doesn't keep it in memory for this.
  */
 @AndroidEntryPoint
 class PhoneSongsService : NotificationListenerService() {
     @Inject lateinit var songs: PhoneSongs
 
-    override fun onListenerConnected() = songs.recheck()
-    override fun onListenerDisconnected() = songs.recheck()
+    override fun onListenerConnected() {
+        songs.recheck()
+        requestUnbind()
+    }
 }
 
 /** Follows Spotify on this phone through Android's media sessions. Runs on the main thread, except for storing pictures. */

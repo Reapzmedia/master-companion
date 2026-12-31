@@ -101,7 +101,7 @@ class Bridge @Inject constructor(
         // The app stops polling Spotify when its screen is off; the web remote still wants fresh data.
         if (!spotify.visible.value) spotify.refreshIfDue()
         val p = spotify.playback.value
-        val b = monitor.battery.value
+        val b = if (monitor.visible.value) monitor.battery.value else monitor.refresh()
         return StatusDto(
             title = p.track?.title, artist = p.track?.artist, art = p.track?.artUrl?.takeIf { it.startsWith("http") }, playing = p.playing,
             positionMs = p.positionAt(SystemClock.elapsedRealtime()), durationMs = p.track?.durationMs ?: 0,

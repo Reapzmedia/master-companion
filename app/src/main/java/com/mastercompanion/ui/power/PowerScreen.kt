@@ -54,6 +54,7 @@ import com.mastercompanion.ui.common.SettingRow
 import com.mastercompanion.ui.common.SwitchRow
 import com.mastercompanion.ui.common.describe
 import com.mastercompanion.ui.common.isWide
+import com.mastercompanion.ui.settings.BackgroundOff
 import com.mastercompanion.ui.theme.Type
 import com.mastercompanion.ui.theme.palette
 import java.util.Locale
@@ -195,6 +196,7 @@ fun Limit(state: AppState, actions: AppActions) {
     Column {
         SwitchRow("Limit charging", s.chargeLimitEnabled, actions::setChargeLimit, detail = "Easier on a battery that's always docked.")
         if (!s.chargeLimitEnabled) return@Column
+        BackgroundOff(s)
         Stepper("Stop at", s.chargeStop, 55..100) { actions.setChargeThresholds(it, minOf(s.chargeResume, it - 5)) }
         Stepper("Start again at", s.chargeResume, 40..(s.chargeStop - 5)) { actions.setChargeThresholds(s.chargeStop, it) }
         Column(Modifier.padding(horizontal = 12.dp)) {

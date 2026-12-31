@@ -180,6 +180,12 @@ class ScreenshotTest {
 
     @Test fun power() = shot("power", StartAt(Page.POWER, time))
     @Test fun powerNoRoot() = shot("power_noroot", StartAt(Page.POWER, time)) { limiter = LimiterState.NEEDS_ROOT; battery = battery.copy(amps = null) }
+    @Config(qualifiers = "w1000dp-h900dp-land-hdpi") @Test fun settingsBackground() = shot("settings_background", StartAt(Page.SETTINGS, time, section = Section.BACKGROUND)) { settings = settings.copy(wakeRole = WakeRole.HUB) }
+    @Config(qualifiers = "w1000dp-h900dp-land-hdpi") @Test fun settingsBackgroundOff() = shot("settings_background_off", StartAt(Page.SETTINGS, time, section = Section.BACKGROUND)) {
+        settings = settings.copy(wakeRole = WakeRole.HUB, runInBackground = false); limiter = LimiterState.HOLDING; notificationsAllowed = false
+    }
+    @Test fun settingsBackgroundP20() = shot("settings_background_p20", StartAt(Page.SETTINGS, time, section = Section.BACKGROUND)) { settings = settings.copy(startWithPhone = false) }
+    @Test fun settingsDockBackgroundOff() = shot("settings_dock_background_off", StartAt(Page.SETTINGS, time, section = Section.DOCK)) { settings = settings.copy(runInBackground = false) }
     @Test fun settingsDisplay() = shot("settings_display", StartAt(Page.SETTINGS, time, section = Section.DISPLAY))
     @Test fun settingsPc() = shot("settings_pc", StartAt(Page.SETTINGS, time, section = Section.PC))
     @Test fun settingsMusicLimited() = shot("settings_music_limited", StartAt(Page.SETTINGS, time, section = Section.MUSIC)) {

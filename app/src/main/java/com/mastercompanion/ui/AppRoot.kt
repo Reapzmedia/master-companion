@@ -99,7 +99,7 @@ class StartAt(
     val time: LocalDateTime? = null,
     val quiet: Boolean = false,
     val panel: MusicPanel = MusicPanel.NONE,
-    val section: Section = Section.THEME,
+    val section: Section = Section.BACKGROUND,
 )
 
 @Composable

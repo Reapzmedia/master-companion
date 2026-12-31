@@ -48,6 +48,10 @@ data class Settings(
     /** 0 small, 1 normal, 2 large. */
     val lyricsSize: Int = 1,
     val launchOnCharge: Boolean = true,
+    /** Off: nothing runs unless the app is on screen. */
+    val runInBackground: Boolean = true,
+    /** Whether a restart of the phone starts the service. Means nothing without [runInBackground]. */
+    val startWithPhone: Boolean = true,
 
     val chargeLimitEnabled: Boolean = false,
     val chargeStop: Int = 80,
@@ -113,6 +117,8 @@ class Prefs @Inject constructor(
         lyricsStyle = p[LYRICS_STYLE] ?: 0,
         lyricsSize = p[LYRICS_SIZE] ?: 1,
         launchOnCharge = p[LAUNCH] ?: true,
+        runInBackground = p[BACKGROUND] ?: true,
+        startWithPhone = p[BOOT] ?: true,
         chargeLimitEnabled = p[LIMIT] ?: false,
         chargeStop = (p[STOP] ?: 80).coerceIn(50, 100),
         chargeResume = (p[RESUME] ?: 75).coerceIn(40, 98),
@@ -141,6 +147,8 @@ class Prefs @Inject constructor(
     suspend fun setLyricsStyle(v: Int) = put(LYRICS_STYLE, v)
     suspend fun setLyricsSize(v: Int) = put(LYRICS_SIZE, v)
     suspend fun setLaunchOnCharge(v: Boolean) = put(LAUNCH, v)
+    suspend fun setRunInBackground(v: Boolean) = put(BACKGROUND, v)
+    suspend fun setStartWithPhone(v: Boolean) = put(BOOT, v)
     suspend fun setChargeLimitEnabled(v: Boolean) = put(LIMIT, v)
     suspend fun setBridgeEnabled(v: Boolean) = put(BRIDGE, v)
     suspend fun setAutoCheckUpdates(v: Boolean) = put(UPDATES, v)
@@ -261,6 +269,8 @@ class Prefs @Inject constructor(
         private val LYRICS_SIZE = intPreferencesKey("lyrics_size")
         private val LYRICS_SOURCES = stringPreferencesKey("lyrics_sources")
         private val LAUNCH = booleanPreferencesKey("auto_launch_on_charging")
+        private val BACKGROUND = booleanPreferencesKey("run_in_background")
+        private val BOOT = booleanPreferencesKey("start_with_phone")
         private val LIMIT = booleanPreferencesKey("charge_limit_enabled")
         private val STOP = intPreferencesKey("charge_stop_threshold")
         private val RESUME = intPreferencesKey("charge_resume_threshold")

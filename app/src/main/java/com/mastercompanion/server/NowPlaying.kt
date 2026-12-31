@@ -35,8 +35,11 @@ data class NowPlayingRequest(
 
 @Serializable data class CoverRequest(val title: String = "", val artist: String = "", val image: String = "")
 
-/** [cover] is true when the phone has no picture for this song and would like the PC's. */
-@Serializable data class NowPlayingResult(val status: String, val message: String, val cover: Boolean = false)
+/**
+ * [cover] is true when the phone has no picture for this song and would like the PC's. [watched] is false while
+ * the app isn't on screen, so that the PC can leave the phone alone for longer.
+ */
+@Serializable data class NowPlayingResult(val status: String, val message: String, val cover: Boolean = false, val watched: Boolean = true)
 
 /** Songs told by the PC over the bridge. Nothing in them is trusted: they end up on screen and on disk. */
 @Singleton
@@ -65,7 +68,7 @@ class NowPlaying @Inject constructor(
         last = report
         spotify.heard(report)
         val shown = spotify.playback.value.track
-        return NowPlayingResult("ok", "Got it", cover = report.artUrl == null && shown != null && shown.artUrl == null && report.isAbout(shown))
+        return NowPlayingResult("ok", "Got it", watched = spotify.visible.value, cover = report.artUrl == null && shown != null && shown.artUrl == null && report.isAbout(shown))
     }
 
     @Synchronized

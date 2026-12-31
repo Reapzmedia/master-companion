@@ -23,7 +23,7 @@ enum class RootState { UNKNOWN, GRANTED, UNAVAILABLE }
  * can never stall the rest of the app, and a refusal is retried when the user asks again.
  */
 @Singleton
-class RootShell @Inject constructor() {
+open class RootShell @Inject constructor() {
     private val mutex = Mutex()
     private var process: Process? = null
     private var stdin: Writer? = null
@@ -40,7 +40,7 @@ class RootShell @Inject constructor() {
     }
 
     /** Output of [command], or null if there is no root, it failed or it timed out. */
-    suspend fun run(command: String, timeoutMs: Long = 4_000): String? = withContext(Dispatchers.IO) {
+    open suspend fun run(command: String, timeoutMs: Long = 4_000): String? = withContext(Dispatchers.IO) {
         mutex.withLock {
             var watchdog: Thread? = null
             try {
@@ -73,6 +73,9 @@ class RootShell @Inject constructor() {
             }
         }
     }
+
+    /** Ends the session. The next command opens a new one. */
+    suspend fun close() = withContext(Dispatchers.IO) { mutex.withLock { closeShell() } }
 
     private fun openShell(): Process {
         process?.takeIf { it.isAlive }?.let { return it }

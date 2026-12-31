@@ -71,6 +71,7 @@ class AppState {
     var address by mutableStateOf<String?>(null)
     var update by mutableStateOf<UpdateState>(UpdateState.Idle)
     var batteryExempt by mutableStateOf(true)
+    var notificationsAllowed by mutableStateOf(true)
     var canOpenOnDock by mutableStateOf(true)
 }
 
@@ -120,6 +121,10 @@ interface AppActions {
     fun setShowCalendar(on: Boolean) {}
     fun setLaunchOnCharge(on: Boolean) {}
     fun allowOpeningOnDock() {}
+    fun setRunInBackground(on: Boolean) {}
+    fun setStartWithPhone(on: Boolean) {}
+    fun closeApp() {}
+    fun openNotificationSettings() {}
     fun setChargeLimit(on: Boolean) {}
     fun setChargeThresholds(stop: Int, resume: Int) {}
     fun retryRoot() {}

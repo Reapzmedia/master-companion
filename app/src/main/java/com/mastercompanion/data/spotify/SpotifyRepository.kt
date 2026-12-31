@@ -144,7 +144,7 @@ class SpotifyRepository @Inject constructor(
     /** A player says what it is playing. The PC repeats itself every few seconds, so silence means it's gone. */
     @Synchronized
     fun heard(report: SongReport) {
-        val old = reports.put(report.source, report)?.takeIf(::isFresh)
+        val old = reports.put(report.source, report)
         val changed = old == null || !old.sameSong(report) || old.playing != report.playing
         if (changed) {
             overruled -= report.source

@@ -52,7 +52,6 @@ class MainActivity : ComponentActivity() {
             val ready by vm.ready.collectAsState()
             if (ready) AppRoot(vm.state, vm, vm.messages, vm.pages, onPageShown = { page = it })
         }
-        CompanionService.start(this)
         if (savedInstanceState == null) handle(intent)
         if (Build.VERSION.SDK_INT >= 33 && savedInstanceState == null &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -88,7 +87,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onStart() { super.onStart(); vm.onVisible(true) }
+    override fun onStart() {
+        super.onStart()
+        vm.onVisible(true)
+        // Each time, because it may have stopped while the app was out of sight.
+        CompanionService.start(this)
+    }
     override fun onStop() { vm.onVisible(false); super.onStop() }
 
     override fun onNewIntent(intent: Intent) {

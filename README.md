@@ -33,6 +33,20 @@ The app looks for a new version when it starts. Install it, or check yourself, u
 
 **Coming from 1.x?** Version 2 is a rebuild. Connect Spotify again, pair your phones again under Settings > Wake PC, and copy the new token from Settings > Macro pad into the PC script. Audio from the PC was removed.
 
+### Running in the background
+
+The app keeps running when you leave it, because some features need that: the charge limit, waking the PC for other phones, the macro pad and the song from the PC, and opening on the dock. If you don't use them, or want to save battery, open Settings > Background:
+
+- **Run in the background.** Off means the app only works while it is open on the screen. It stops about ten seconds after you leave it or the screen turns off. The page lists what that stops for you.
+- **Start with the phone.** Off means nothing runs after a restart until you open the app.
+
+Both are on at first. The app's notification has the same controls: swipe down from the top of the screen and expand it.
+
+- **Turn off background** changes the setting, so it stays off.
+- **Close for now** stops everything until you open the app again or the phone restarts. It changes no setting.
+
+If the charge limit has paused charging, the app switches charging back on before it stops. It can't do that when it is ended by force, for example with "Force stop" or "Stop" in Android's list of active apps. Then open the app once, or restart the phone. The Wake PC widget and quick settings tile work either way.
+
 ### On a Huawei
 
 EMUI closes background apps. Go to Settings > Battery > App launch, find Master Companion, turn off automatic management and leave all three switches on. Without this, wake requests can be missed while the screen is off.
@@ -86,7 +100,7 @@ gradlew.bat assembleRelease
 The APK is in `app/build/outputs/apk/release`. It is signed with your computer's debug key, so it only installs over versions built on the same computer. If Android says it conflicts with the installed app, uninstall that one first. That also removes its settings.
 
 ```
-./gradlew testDebugUnitTest            # logic, Spotify, bridge and fading
+./gradlew testDebugUnitTest            # logic, Spotify, bridge, background and fading
 ./gradlew testDebugUnitTest -Pscreens  # also draws every screen into app/build/screens
 python3 -m unittest discover pc/relay  # the relay
 python -m unittest discover pc/nowplaying  # the song from the PC, needs Windows

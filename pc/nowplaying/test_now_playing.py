@@ -85,14 +85,15 @@ class Tests(unittest.TestCase):
         out = self.run_script("""
             $a = @{ title = 'T'; artist = 'A'; playing = $true; positionMs = 1000; durationMs = 9 }
             function With($key, $value) { $b = $a.Clone(); $b[$key] = $value; $b }
+            $p = With playing $false
             (Test-News $null $a 0), (Test-News $a (With positionMs 4100) 3), (Test-News $a (With positionMs 60000) 3),
-            (Test-News $a (With playing $false) 0), (Test-News $a (With title 'U') 0), (Test-News $a $a 15) -join ' '
+            (Test-News $a (With playing $false) 0), (Test-News $a (With title 'U') 0), (Test-News $a $a 15), (Test-News $p $p 15 $false), (Test-News $p $p 60 $false) -join ' '
             $t = [DateTimeOffset]::Now
             (Get-Position 1000 9000 $true $t.AddSeconds(-2) $t), (Get-Position 1000 9000 $false $t.AddSeconds(-2) $t),
             (Get-Position 1000 9000 $true $t.AddSeconds(-60) $t), (Get-Position 1000 9000 $true ([DateTimeOffset]::MinValue) $t) -join ' '
             (Test-Spotify 'Spotify.exe'), (Test-Spotify 'SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify'), (Test-Spotify 'chrome.exe'), (Test-Spotify 'NotSpotify.exe') -join ' '
         """).splitlines()
-        self.assertEqual(out[0], "True False True True True True")
+        self.assertEqual(out[0], "True False True True True True False True")
         self.assertEqual(out[1], "3000 1000 9000 1000")
         self.assertEqual(out[2], "True True False False")
 

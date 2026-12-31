@@ -23,7 +23,7 @@ Needs Windows 10 (1809) or newer and the Spotify app, not the web player. Nothin
 
 **If the phone can't be reached:** its address may have changed. Give it a fixed one in your router, then run `-Setup`. Over USB, run `pc/scripts/setup_usb.bat` and use `127.0.0.1`.
 
-**What it sends.** Title, artist, album, cover, position, shuffle and repeat, only from Spotify and only to your phone. Other players and browsers are ignored. It looks once a second and sends when something changes, and every 15 seconds while Spotify is open so the dock knows the PC is still on. The token is stored so that only your Windows account can read it. Like all macro pad traffic, messages cross your home network unencrypted.
+**What it sends.** Title, artist, album, cover, position, shuffle and repeat, only from Spotify and only to your phone. Other players and browsers are ignored. It looks once a second and sends when something changes, and every 15 seconds while Spotify is open so the dock knows the PC is still on. While the app isn't on the phone's screen that is once a minute, to save its battery. The token is stored so that only your Windows account can read it. Like all macro pad traffic, messages cross your home network unencrypted.
 
 **For your own scripts.** `POST /now-playing` with the `X-Auth-Token` header:
 
