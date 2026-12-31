@@ -12,6 +12,7 @@ Turns a docked Android phone into a clock, a Spotify player and a wake button fo
 - **Six themes.** Midnight, Daylight, Elegant, Minimal, Radio and Dusk, each with its own colours, typeface and corners.
 - **An empty screen.** On the clock and music pages the menu and buttons fade after five seconds. Tap to bring them back, swipe to change page.
 - **Spotify.** Play, skip, seek, shuffle, repeat, like, volume, queue, playlists and switching devices. Views: Player, Vinyl, Lyrics, Clock and Artwork.
+- **Dial player.** Turns the clock and music pages into an old music player: circle the brushed dial for the volume, press its middle for lyrics. Turn it on under Settings > Clock and screen.
 - **Lyrics.** Five layouts: Side by side, Flow, Spotlight, Karaoke and Poster. Text size and timing can be adjusted. The words come from [LRCLIB](https://lrclib.net), so not every song has them.
 - **Wake PC.** At home over Wi-Fi, or from anywhere through a phone that stays home.
 - **Battery.** Level, power, temperature and history. With root, charging stops at the limit you set; without root you get a notification.
@@ -82,4 +83,4 @@ python3 -m unittest discover pc/relay  # the relay
 
 ## Licences
 
-The app is under the licence in [LICENSE](LICENSE). The typefaces Figtree, Jost, Nunito, Bodoni Moda and DSEG are under the SIL Open Font License, in [third_party](third_party).
+The app is under the licence in [LICENSE](LICENSE). The typefaces Figtree, Jost, Nunito, Bodoni Moda, DSEG and DotGothic16 are under the SIL Open Font License, in [third_party](third_party).

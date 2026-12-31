@@ -84,6 +84,7 @@ class AppViewModel @Inject constructor(
     val requests = MutableSharedFlow<Request>(extraBufferCapacity = 2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     private val calendarAllowed = MutableStateFlow(false)
+    private val dialLyrics = MutableStateFlow(false)
     private var scanJob: Job? = null
 
     init {
@@ -114,7 +115,7 @@ class AppViewModel @Inject constructor(
             // Fetched only while the lyrics are on screen.
             combine(
                 spotify.playback.map { it.track }.distinctUntilChanged(),
-                prefs.settings.filterNotNull().map { it.musicView == 2 }.distinctUntilChanged(), ::Pair,
+                combine(prefs.settings.filterNotNull(), dialLyrics) { s, dial -> if (s.dialPlayer) dial else s.musicView == 2 }.distinctUntilChanged(), ::Pair,
             ).collectLatest { (track, showing) ->
                 if (!showing || track == null) return@collectLatest
                 state.lyrics = LyricsState.Loading
@@ -171,6 +172,10 @@ class AppViewModel @Inject constructor(
     override fun connectSpotify() { requests.tryEmit(Request.SpotifyLogin) }
     override fun checkSpotify() = act { spotify.refresh() }
     override fun disconnectSpotify() = act { auth.logout() }
+    override fun setDialPlayer(on: Boolean) = act { prefs.setDialPlayer(on) }
+    override fun setDialCase(index: Int) = act { prefs.setDialCase(index) }
+    override fun setDialNight(on: Boolean) = act { prefs.setDialNight(on) }
+    override fun showLyrics(on: Boolean) { dialLyrics.value = on }
     override fun setMusicView(index: Int) = act { prefs.setMusicView(index) }
     override fun setLyricsStyle(index: Int) = act { prefs.setLyricsStyle(index) }
     override fun setLyricsSize(size: Int) = act { prefs.setLyricsSize(size) }

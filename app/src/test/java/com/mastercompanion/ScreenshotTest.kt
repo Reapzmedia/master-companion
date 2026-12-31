@@ -41,6 +41,7 @@ import com.mastercompanion.ui.AppRoot
 import com.mastercompanion.ui.AppState
 import com.mastercompanion.ui.NoActions
 import com.mastercompanion.ui.StartAt
+import com.mastercompanion.ui.dial.DialView
 import com.mastercompanion.ui.music.MusicPanel
 import com.mastercompanion.ui.settings.Section
 import java.time.LocalDateTime
@@ -170,6 +171,19 @@ class ScreenshotTest {
     @Test fun paused() = shot("music_paused", StartAt(Page.MUSIC, time)) { playback = Playback(); spotifyPausedUntil = System.currentTimeMillis() + 36_000_000 }
     @Test fun connect() = shot("music_connect", StartAt(Page.MUSIC, time)) { connection = Connection.DISCONNECTED }
     @Test fun nothing() = shot("music_nothing", StartAt(Page.MUSIC, time)) { playback = Playback() }
+
+    private fun dial(name: String, page: Page, view: DialView = DialView.SONG, change: Settings.() -> Settings = { this }) =
+        shot("dial_$name", StartAt(page, time, dial = view)) { settings = settings.copy(dialPlayer = true).change() }
+    @Test fun dialHome() = dial("home", Page.HOME)
+    @Test fun dialMusic() = dial("music", Page.MUSIC)
+    @Test fun dialLyrics() = dial("lyrics", Page.MUSIC, DialView.LYRICS)
+    @Test fun dialMenu() = dial("menu", Page.HOME, DialView.MENU)
+    @Test fun dialQueue() = dial("queue", Page.MUSIC, DialView.QUEUE) { copy(dialCase = 1) }
+    @Test fun dialNight() = dial("night", Page.HOME) { copy(dialNight = true) }
+    @Test fun dialNothing() = shot("dial_nothing", StartAt(Page.MUSIC, time)) { settings = settings.copy(dialPlayer = true); connection = Connection.DISCONNECTED }
+    @Config(qualifiers = "w360dp-h760dp-port-xxhdpi") @Test fun dialPortraitHome() = dial("portrait_home", Page.HOME)
+    @Config(qualifiers = "w360dp-h760dp-port-xxhdpi") @Test fun dialPortraitMusic() = dial("portrait_music", Page.MUSIC)
+    @Config(qualifiers = "w411dp-h891dp-port-xxhdpi") @Test fun dialPortraitTall() = dial("portrait_tall", Page.MUSIC) { copy(dialCase = 1) }
 
     @Test fun power() = shot("power", StartAt(Page.POWER, time))
     @Test fun powerNoRoot() = shot("power_noroot", StartAt(Page.POWER, time)) { limiter = LimiterState.NEEDS_ROOT; battery = battery.copy(amps = null) }

@@ -88,6 +88,11 @@ interface AppActions {
     fun disconnectSpotify() {}
     fun openSpotify() {}
     fun setMusicView(index: Int) {}
+    fun setDialPlayer(on: Boolean) {}
+    fun setDialCase(index: Int) {}
+    fun setDialNight(on: Boolean) {}
+    /** The dial player shows lyrics on its own screen, whatever the normal music view is. */
+    fun showLyrics(on: Boolean) {}
     fun setLyricsStyle(index: Int) {}
     fun setLyricsSize(size: Int) {}
     fun nudgeLyrics(ms: Int) {}

@@ -73,6 +73,8 @@ import com.mastercompanion.ui.common.LocalPageActive
 import com.mastercompanion.ui.common.RailWidth
 import com.mastercompanion.ui.common.clearOfNotch
 import com.mastercompanion.ui.common.isWide
+import com.mastercompanion.ui.dial.DialScreen
+import com.mastercompanion.ui.dial.DialView
 import com.mastercompanion.ui.home.HomeScreen
 import com.mastercompanion.ui.music.MusicPanel
 import com.mastercompanion.ui.music.MusicScreen
@@ -100,6 +102,7 @@ class StartAt(
     val quiet: Boolean = false,
     val panel: MusicPanel = MusicPanel.NONE,
     val section: Section = Section.THEME,
+    val dial: DialView = DialView.SONG,
 )
 
 @Composable
@@ -118,7 +121,9 @@ fun AppRoot(
     /** A panel is open, so nothing may fade underneath it. */
     var busy by remember { mutableStateOf(false) }
     val page = Page.entries[pager.currentPage]
-    val fades = page.fades(state)
+    /** The dial player has its own menu and never hides its buttons. */
+    val dial = state.settings.dialPlayer && (page == Page.HOME || page == Page.MUSIC)
+    val fades = !dial && page.fades(state)
     val canFade = state.settings.fadeControls && !rememberTalkBack()
 
     fun go(to: Page) {
@@ -169,14 +174,14 @@ fun AppRoot(
                         CompositionLocalProvider(LocalPageActive provides (index == pager.currentPage)) {
                             when (Page.entries[index]) {
                                 Page.SETTINGS -> Box(besideMenu) { SettingsScreen(state, actions, start.section) }
-                                Page.HOME -> HomeScreen(state, actions, { quiet = if (canFade) !quiet else false }, { go(Page.MUSIC) }, { go(Page.POWER) }, { go(Page.SETTINGS) }, { busy = it }, start.time)
-                                Page.MUSIC -> MusicScreen(state, actions, { quiet = canFade }, { busy = it }, start.time, start.panel)
+                                Page.HOME -> if (state.settings.dialPlayer) DialScreen(state, actions, music = false, ::go, start.time, start.dial) else HomeScreen(state, actions, { quiet = if (canFade) !quiet else false }, { go(Page.MUSIC) }, { go(Page.POWER) }, { go(Page.SETTINGS) }, { busy = it }, start.time)
+                                Page.MUSIC -> if (state.settings.dialPlayer) DialScreen(state, actions, music = true, ::go, start.time, start.dial) else MusicScreen(state, actions, { quiet = canFade }, { busy = it }, start.time, start.panel)
                                 Page.POWER -> Box(besideMenu) { PowerScreen(state, actions) }
                             }
                         }
                     }
                 }
-                if (!busy) Menu(page, state, chrome, ::go)
+                if (!busy && !dial) Menu(page, state, chrome, ::go)
                 Notice(messages, Modifier.align(Alignment.BottomCenter).padding(bottom = if (wide) 20.dp else 84.dp))
             }
         }

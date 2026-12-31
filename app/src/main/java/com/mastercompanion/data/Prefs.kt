@@ -46,6 +46,10 @@ data class Settings(
     /** 0 small, 1 normal, 2 large. */
     val lyricsSize: Int = 1,
     val launchOnCharge: Boolean = true,
+    /** The clock and music pages look like an old music player with a dial. */
+    val dialPlayer: Boolean = false,
+    val dialCase: Int = 0,
+    val dialNight: Boolean = false,
 
     val chargeLimitEnabled: Boolean = false,
     val chargeStop: Int = 80,
@@ -109,6 +113,9 @@ class Prefs @Inject constructor(
         lyricsStyle = p[LYRICS_STYLE] ?: 0,
         lyricsSize = p[LYRICS_SIZE] ?: 1,
         launchOnCharge = p[LAUNCH] ?: true,
+        dialPlayer = p[DIAL] ?: false,
+        dialCase = p[DIAL_CASE] ?: 0,
+        dialNight = p[DIAL_NIGHT] ?: false,
         chargeLimitEnabled = p[LIMIT] ?: false,
         chargeStop = (p[STOP] ?: 80).coerceIn(50, 100),
         chargeResume = (p[RESUME] ?: 75).coerceIn(40, 98),
@@ -135,6 +142,9 @@ class Prefs @Inject constructor(
     suspend fun setMusicView(v: Int) = put(MUSIC_VIEW, v)
     suspend fun setLyricsStyle(v: Int) = put(LYRICS_STYLE, v)
     suspend fun setLyricsSize(v: Int) = put(LYRICS_SIZE, v)
+    suspend fun setDialPlayer(v: Boolean) = put(DIAL, v)
+    suspend fun setDialCase(v: Int) = put(DIAL_CASE, v)
+    suspend fun setDialNight(v: Boolean) = put(DIAL_NIGHT, v)
     suspend fun setLaunchOnCharge(v: Boolean) = put(LAUNCH, v)
     suspend fun setChargeLimitEnabled(v: Boolean) = put(LIMIT, v)
     suspend fun setBridgeEnabled(v: Boolean) = put(BRIDGE, v)
@@ -241,6 +251,9 @@ class Prefs @Inject constructor(
         private val LYRICS_STYLE = intPreferencesKey("lyrics_style")
         private val LYRICS_SIZE = intPreferencesKey("lyrics_size")
         private val LAUNCH = booleanPreferencesKey("auto_launch_on_charging")
+        private val DIAL = booleanPreferencesKey("dial_player")
+        private val DIAL_CASE = intPreferencesKey("dial_case")
+        private val DIAL_NIGHT = booleanPreferencesKey("dial_night")
         private val LIMIT = booleanPreferencesKey("charge_limit_enabled")
         private val STOP = intPreferencesKey("charge_stop_threshold")
         private val RESUME = intPreferencesKey("charge_resume_threshold")

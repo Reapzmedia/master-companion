@@ -65,6 +65,7 @@ import com.mastercompanion.ui.common.SettingRow
 import com.mastercompanion.ui.common.SwitchRow
 import com.mastercompanion.ui.common.describe
 import com.mastercompanion.ui.common.isWide
+import com.mastercompanion.ui.dial.Cases
 import com.mastercompanion.ui.home.Clock
 import com.mastercompanion.ui.home.ClockNames
 import com.mastercompanion.ui.music.SpotifyGreen
@@ -165,6 +166,11 @@ private val previewTime = java.time.LocalDateTime.of(2026, 1, 1, 10, 8)
 @Composable
 private fun Display(state: AppState, a: AppActions) {
     val s = state.settings
+    SwitchRow("Dial player", s.dialPlayer, a::setDialPlayer, detail = "Turns the clock and music pages into an old music player. Circle the dial with a finger for the volume, press its middle for lyrics.")
+    if (s.dialPlayer) {
+        SettingRow("Dial player body", detail = Cases[s.dialCase.coerceIn(Cases.indices)].name, onClick = { a.setDialCase((s.dialCase + 1) % Cases.size) }) { Text("Next colour", style = Type.strong, color = palette.accent) }
+        SwitchRow("Dial player night screen", s.dialNight, a::setDialNight, detail = "Dims the metal and turns the screen dark.")
+    }
     SettingRow("Clock style", detail = "${ClockNames.getOrElse(s.clockStyle) { "Digital" }}. Or hold the clock on the home screen.", onClick = { a.setClockStyle((s.clockStyle + 1) % ClockNames.size) }) {
         Text("Next style", style = Type.strong, color = palette.accent)
     }
