@@ -47,8 +47,12 @@ class Bridge @Inject constructor(
     private val prefs: Prefs,
     private val spotify: SpotifyRepository,
     private val monitor: BatteryMonitor,
+    private val nowPlaying: NowPlaying,
 ) {
     private var server: HttpServer? = null
+    /** Replaced by tests, 0 takes any free one. */
+    internal var port = PORT
+    internal val openPort get() = server?.port
     private val _running = MutableStateFlow(false)
     val running: StateFlow<Boolean> = _running.asStateFlow()
 
@@ -59,9 +63,9 @@ class Bridge @Inject constructor(
             server = null
         } else if (server == null) {
             server = try {
-                HttpServer(PORT, ::handle)
+                HttpServer(port, ::handle)
             } catch (e: IOException) {
-                Timber.w(e, "Port $PORT is not available")
+                Timber.w(e, "Port $port is not available")
                 null
             }
         }
@@ -86,7 +90,9 @@ class Bridge @Inject constructor(
                 } catch (_: SerializationException) {
                     json(400, CommandResult.error("The body must look like {\"action\":\"next\"}."))
                 }
-                else -> json(404, CommandResult.error("Use GET /status or POST /command."))
+                "POST" to "/now-playing" -> nowPlaying.song(r.body).let { json(if (it.status == "ok") 200 else 400, it) }
+                "POST" to "/now-playing/cover" -> nowPlaying.cover(r.body).let { json(if (it.status == "ok") 200 else 400, it) }
+                else -> json(404, CommandResult.error("Use GET /status, POST /command or POST /now-playing."))
             }
         }
     }
@@ -97,7 +103,7 @@ class Bridge @Inject constructor(
         val p = spotify.playback.value
         val b = monitor.battery.value
         return StatusDto(
-            title = p.track?.title, artist = p.track?.artist, art = p.track?.artUrl, playing = p.playing,
+            title = p.track?.title, artist = p.track?.artist, art = p.track?.artUrl?.takeIf { it.startsWith("http") }, playing = p.playing,
             positionMs = p.positionAt(SystemClock.elapsedRealtime()), durationMs = p.track?.durationMs ?: 0,
             shuffle = p.shuffle, repeat = p.repeat.api, liked = spotify.liked.value == true,
             device = p.device?.name, volume = p.device?.volume,

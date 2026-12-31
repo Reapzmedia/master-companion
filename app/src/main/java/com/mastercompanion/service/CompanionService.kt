@@ -51,6 +51,7 @@ class CompanionService : LifecycleService() {
     @Inject lateinit var root: RootShell
     @Inject lateinit var bridge: Bridge
     @Inject lateinit var pc: PcRepository
+    @Inject lateinit var phoneSongs: PhoneSongs
 
     private var alerted = false
     private var wakeLock: PowerManager.WakeLock? = null
@@ -87,6 +88,7 @@ class CompanionService : LifecycleService() {
             prefs.ensureBridgeToken()
             settings.map { it.bridgeEnabled }.distinctUntilChanged().collect { bridge.setEnabled(it) }
         }
+        lifecycleScope.launch { settings.map { it.phoneSongs }.distinctUntilChanged().collect { phoneSongs.setEnabled(it) } }
         lifecycleScope.launch(Dispatchers.IO) {
             settings.map { s -> s.pairing.takeIf { s.wakeRole == WakeRole.HUB } }.distinctUntilChanged().collectLatest { pairing ->
                 holdLocks(pairing != null)
@@ -103,6 +105,7 @@ class CompanionService : LifecycleService() {
     override fun onDestroy() {
         unregisterReceiver(powerReceiver)
         bridge.setEnabled(false)
+        phoneSongs.setEnabled(false)
         holdLocks(false)
         super.onDestroy()
     }

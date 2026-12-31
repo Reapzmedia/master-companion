@@ -10,6 +10,7 @@ import com.mastercompanion.data.battery.Battery
 import com.mastercompanion.data.battery.BatterySample
 import com.mastercompanion.data.battery.LimiterState
 import com.mastercompanion.data.calendar.CalendarEvent
+import com.mastercompanion.data.lyrics.LyricsSource
 import com.mastercompanion.data.lyrics.LyricsState
 import com.mastercompanion.data.pc.FoundPc
 import com.mastercompanion.data.pc.WakeState
@@ -18,6 +19,7 @@ import com.mastercompanion.data.spotify.Device
 import com.mastercompanion.data.spotify.Part
 import com.mastercompanion.data.spotify.Playback
 import com.mastercompanion.data.spotify.PlaylistItem
+import com.mastercompanion.data.spotify.SongSource
 import com.mastercompanion.data.spotify.SpotifyUsage
 import com.mastercompanion.data.spotify.Track
 import com.mastercompanion.data.update.UpdateState
@@ -46,7 +48,13 @@ class AppState {
     var spotifyPausedUntil by mutableStateOf(0L)
     var spotifyLimits by mutableStateOf<Map<Part, Long>>(emptyMap())
     var spotifyUsage by mutableStateOf(SpotifyUsage())
+    /** Who the song on screen comes from. */
+    var songSource by mutableStateOf(SongSource.SPOTIFY)
+    /** Whether Android lets the app see what Spotify on this phone plays. */
+    var phoneSongsAllowed by mutableStateOf(false)
     var lyrics by mutableStateOf<LyricsState>(LyricsState.Loading)
+    /** The source picked for this song, null for the best match. */
+    var lyricsSource by mutableStateOf<LyricsSource?>(null)
     /** Correction for songs whose lyrics run early or late. Reset for each song. */
     var lyricsOffset by mutableStateOf(0)
     /** Goes up on each hardware volume key press, so the volume bar shows even at 0% and 100%. */
@@ -91,7 +99,10 @@ interface AppActions {
     fun setLyricsStyle(index: Int) {}
     fun setLyricsSize(size: Int) {}
     fun nudgeLyrics(ms: Int) {}
+    fun setLyricsSource(source: LyricsSource?) {}
     fun setSpotifyClientId(id: String) {}
+    fun setPhoneSongs(on: Boolean) {}
+    fun allowPhoneSongs() {}
 
     fun wakePc() {}
     fun scanForPc() {}

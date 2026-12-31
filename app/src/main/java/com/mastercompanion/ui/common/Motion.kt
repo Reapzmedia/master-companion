@@ -84,14 +84,14 @@ fun Modifier.pressable(source: InteractionSource): Modifier {
     return graphicsLayer { scaleX = scale.value; scaleY = scale.value }
 }
 
-/** Old content drifts up and out as the new one comes in. */
+/** Old content drifts up and out as the new one comes in. Where only the rest of it changes but not the [key], it just changes. */
 @Composable
-fun <T> Drift(value: T, modifier: Modifier = Modifier, fraction: Int = 3, millis: Int = 420, content: @Composable (T) -> Unit) =
+fun <T> Drift(value: T, modifier: Modifier = Modifier, fraction: Int = 3, millis: Int = 420, key: (T) -> Any? = { it }, content: @Composable (T) -> Unit) =
     AnimatedContent(
         value, modifier,
         transitionSpec = {
             (fadeIn(tween(millis)) + slideInVertically(tween(millis)) { it / fraction }) togetherWith
                 (fadeOut(tween(millis * 2 / 3)) + slideOutVertically(tween(millis)) { -it / fraction }) using SizeTransform(clip = false)
         },
-        label = "drift",
+        label = "drift", contentKey = key,
     ) { content(it) }

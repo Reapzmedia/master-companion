@@ -12,10 +12,11 @@ Turns a docked Android phone into a clock, a Spotify player and a wake button fo
 - **Six themes.** Midnight, Daylight, Elegant, Minimal, Radio and Dusk, each with its own colours, typeface and corners.
 - **An empty screen.** On the clock and music pages the menu and buttons fade after five seconds. Tap to bring them back, swipe to change page.
 - **Spotify.** Play, skip, seek, shuffle, repeat, like, volume, queue, playlists and switching devices. Views: Player, Vinyl, Lyrics, Clock and Artwork.
-- **Lyrics.** Five layouts: Side by side, Flow, Spotlight, Karaoke and Poster. Text size and timing can be adjusted. The words come from [LRCLIB](https://lrclib.net), so not every song has them.
+- **Lyrics.** Five layouts: Side by side, Flow, Spotlight, Karaoke and Poster. Text size and timing can be adjusted. The words come from three sources, see [Lyrics](#lyrics).
 - **Wake PC.** At home over Wi-Fi, or from anywhere through a phone that stays home.
 - **Battery.** Level, power, temperature and history. With root, charging stops at the limit you set; without root you get a notification.
 - **Macro pad.** Keys on the PC control the dock.
+- **Song from the PC.** A small script tells the dock what Spotify plays on the PC, so Spotify's limits can't stop it.
 
 ![Clocks](docs/clocks.jpg)
 ![Music](docs/music.jpg)
@@ -40,7 +41,22 @@ EMUI closes background apps. Go to Settings > Battery > App launch, find Master 
 
 **Spotify.** Swipe to Music and connect. Controlling playback needs Spotify Premium, which is Spotify's rule. If you use your own Spotify app, register `mastercompanion://spotify/callback` as its redirect URI and enter the client ID under Settings > Music.
 
-Spotify limits how often an app may ask it things, and can hold back one kind of request for hours. The rest keeps working. Settings > Music shows what is held back and when it returns. Signing in again doesn't change that.
+### Keep the song going when Spotify limits the app
+
+Spotify limits how often an app may ask it things, and can hold back one kind of request for hours. The rest keeps working. Settings > Music shows what is held back, when it returns and where the song comes from. Signing in again doesn't change that, and the app always waits until Spotify allows it to ask again.
+
+Without help the app asks Spotify every 4 seconds while music plays, up to 900 times an hour. There are two ways to get the song without asking:
+
+- **From your PC**, when Spotify plays there. Run [pc/nowplaying](pc/nowplaying/README.md) on the PC. Song, cover, position, shuffle and repeat then arrive within about a second.
+- **From Spotify on this phone.** Turn on Settings > Music > "From Spotify on this phone" and allow notification access. Android has no smaller permission for this. The app only looks at Spotify's player and doesn't read notifications.
+
+Spotify is then asked once about a new song (for the like button, queue and a sharper cover) and every few minutes for the device and volume. If you change the volume in Spotify itself, the dock can show the old one until then. Buttons on the dock still go through Spotify. When neither way is available, the app goes back to asking every 4 seconds.
+
+### Lyrics
+
+The app looks in [LRCLIB](https://lrclib.net) first, then in the [AMLL TTML DB](https://github.com/amll-dev/amll-ttml-db) and [lyrics.ovh](https://github.com/NTag/lyrics.ovh). Lyrics in time with the music win over plain words, and must fit the length of the song. The first two have timed lyrics, lyrics.ovh only has words. None of them needs a key, and no source has every song.
+
+Wrong words? On the Lyrics view, open Change view > Lyrics source and pick another one. The app remembers it for that song.
 
 **Wake PC.** Turn on Wake-on-LAN in the PC's BIOS and network adapter, then use Settings > Wake PC > Find my PC while it is running.
 
@@ -73,11 +89,13 @@ The APK is in `app/build/outputs/apk/release`. It is signed with your computer's
 ./gradlew testDebugUnitTest            # logic, Spotify, bridge and fading
 ./gradlew testDebugUnitTest -Pscreens  # also draws every screen into app/build/screens
 python3 -m unittest discover pc/relay  # the relay
+python -m unittest discover pc/nowplaying  # the song from the PC, needs Windows
 ```
 
 - `ui/theme/Theme.kt` holds the themes. Add a `Look` to the list and it appears everywhere.
 - `ui/home/Clocks.kt` and `ui/music/LyricsView.kt` hold the clock styles and lyrics layouts.
 - `ui/common/Motion.kt` is how controls fade. It moves layers only and never lays out again, because the P20 Lite is slow at that.
+- `data/lyrics/LyricsRepository.kt` asks the lyrics sources. `SpotifyRepository.heard` takes songs from players next to the app.
 - `data/` talks to Spotify, the battery, the PC and the relay. `server/` is the macro pad bridge.
 
 ## Licences

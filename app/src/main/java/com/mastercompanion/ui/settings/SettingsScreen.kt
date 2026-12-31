@@ -52,6 +52,8 @@ import com.mastercompanion.data.battery.BatteryMonitor
 import com.mastercompanion.data.pc.FoundPc
 import com.mastercompanion.data.pc.pairing
 import com.mastercompanion.data.spotify.Connection
+import com.mastercompanion.data.spotify.Part
+import com.mastercompanion.data.spotify.SongSource
 import com.mastercompanion.data.spotify.SpotifyAuth
 import com.mastercompanion.data.update.UpdateState
 import com.mastercompanion.server.Bridge
@@ -184,6 +186,7 @@ private fun Music(state: AppState, a: AppActions) {
                 Button("Disconnect", a::disconnectSpotify, kind = ButtonKind.PLAIN)
             }
             SpotifyLimits(state, a)
+            SongSources(state, a)
         }
         else -> {
             SettingRow(if (state.connection == Connection.EXPIRED) "Spotify signed you out" else "Spotify is not connected", detail = "Controlling playback needs Spotify Premium.")
@@ -211,11 +214,36 @@ private fun SpotifyLimits(state: AppState, a: AppActions) {
     val last = if (usage.lastAnswer == 0L) "No answer from Spotify yet." else "Last answer at ${clockTime(usage.lastAnswer, h24)}."
     SettingRow(
         if (held.isEmpty()) "No Spotify limits right now" else "Spotify is limiting this app",
-        detail = "$last ${usage.lastHour} requests in the last hour. Checks every 4 seconds while music plays.",
+        detail = "$last ${usage.lastHour} requests in the last hour.",
     )
     held.forEach { (part, until) -> Note("${part.label}: back at ${clockTime(until, h24)}", palette.bad) }
+    if (Part.PLAYER in held && state.songSource != SongSource.SPOTIFY) Note("The song stays up to date, because it comes from ${state.songSource.label}.", palette.good)
     if (held.isNotEmpty()) Note("Everything else keeps working. Signing in again doesn't lift a limit.")
     Buttons { Button("Check now", a::checkSpotify) }
+}
+
+/** Where the song comes from, and how to need Spotify's servers less. */
+@Composable
+private fun SongSources(state: AppState, a: AppActions) {
+    val source = state.songSource
+    SettingRow(
+        "The song comes from ${source.label}",
+        detail = if (source == SongSource.SPOTIFY) "The app asks them every 4 seconds while music plays. With one of the ways below it hardly has to ask, and a limit can't stop the song."
+        else "Spotify's servers are only asked about new songs and, every few minutes, the device and volume.",
+    )
+    SettingRow(
+        "From your PC",
+        detail = when {
+            source == SongSource.PC -> "Connected."
+            !state.settings.bridgeEnabled -> "Turn on Remote control under Macro pad first."
+            else -> "Run now_playing.ps1 on the PC where Spotify plays. The README explains how."
+        },
+    )
+    SwitchRow("From Spotify on this phone", state.settings.phoneSongs, a::setPhoneSongs, detail = "For when Spotify runs on this phone. Android calls this notification access. The app only looks at Spotify's player and doesn't read notifications.")
+    if (state.settings.phoneSongs && !state.phoneSongsAllowed) {
+        Note("Android doesn't allow it yet. Turn on Master Companion in the list that opens.", palette.bad)
+        Buttons { Button("Allow", a::allowPhoneSongs) }
+    }
 }
 
 @Composable
@@ -383,6 +411,6 @@ private fun About(state: AppState, a: AppActions) {
     }
     if (update is UpdateState.Available && update.notes.isNotBlank()) Note(update.notes.take(1_200))
     SwitchRow("Check automatically", state.settings.autoCheckUpdates, a::setAutoCheckUpdates, detail = "Once each time the app opens. Shows a dot here, never a pop-up.")
-    Note("Typefaces: Figtree, Jost, Nunito, Bodoni Moda and DSEG, under the SIL Open Font License. Lyrics: lrclib.net.")
+    Note("Typefaces: Figtree, Jost, Nunito, Bodoni Moda and DSEG, under the SIL Open Font License. Lyrics: LRCLIB, AMLL TTML DB and lyrics.ovh.")
 }
 

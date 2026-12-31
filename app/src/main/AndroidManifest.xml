@@ -79,6 +79,21 @@
             </intent-filter>
         </service>
 
+        <!-- Android only lets an app see another app's player if it may read notifications. Off until allowed. -->
+        <service
+            android:name=".service.PhoneSongsService"
+            android:exported="true"
+            android:label="@string/phone_songs"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+            <!-- Asks Android 12 and newer not to pass on any notifications at all. -->
+            <meta-data
+                android:name="android.service.notification.disabled_filter_types"
+                android:value="conversations|alerting|silent|ongoing" />
+        </service>
+
         <receiver
             android:name=".ui.widget.QuickWakeWidget"
             android:exported="false"

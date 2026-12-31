@@ -37,7 +37,7 @@ class SpotifyApi @Inject constructor(private val http: OkHttpClient, private val
     /** Null when nothing is active anywhere (HTTP 204). `additional_types` is what makes podcasts show up. */
     suspend fun player(): PlayerDto? = get("me/player", "additional_types" to "track,episode")
     suspend fun devices(): List<DeviceDto> = get<DevicesDto>("me/player/devices")?.devices.orEmpty()
-    suspend fun queue(): List<ItemDto> = get<QueueDto>("me/player/queue")?.queue.orEmpty()
+    suspend fun queue(): QueueDto = get<QueueDto>("me/player/queue") ?: QueueDto()
     suspend fun lastPlayed(): HistoryItemDto? =
         get<HistoryDto>("me/player/recently-played", "limit" to "1")?.items?.firstOrNull()
 

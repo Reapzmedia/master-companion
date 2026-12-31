@@ -3,4 +3,5 @@
     <string name="wake_pc">Wake PC</string>
     <string name="channel_service">Running on the dock</string>
     <string name="channel_alerts">Battery alerts</string>
+    <string name="phone_songs">Master Companion: song from Spotify</string>
 </resources>
